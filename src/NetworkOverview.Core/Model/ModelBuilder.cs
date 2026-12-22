@@ -385,7 +385,7 @@ public static class ModelBuilder
         return m;
     }
 
-    static bool Has(string? s, string pattern) => s != null && System.Text.RegularExpressions.Regex.IsMatch(s, pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    static bool Has(string? s, string pattern) => s != null && Rx.IsMatch(s, pattern);
 
     static void Reroot(NetworkModel m, string rootKey)
     {

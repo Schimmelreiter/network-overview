@@ -100,7 +100,7 @@ public readonly record struct Classification(DeviceType Type, string Source, str
 /// User-given names are only used last, to refine a generic result, and can be switched off.</summary>
 public static class DeviceClassifier
 {
-    static bool Has(string? s, string pattern) => !string.IsNullOrEmpty(s) && Regex.IsMatch(s, pattern, RegexOptions.IgnoreCase);
+    static bool Has(string? s, string pattern) => !string.IsNullOrEmpty(s) && Rx.IsMatch(s, pattern);
 
     /// <summary>Compatibility overload (type only).</summary>
     public static DeviceType Classify(string vendor, string? name, MdnsHost? mdns, bool lltdResponder, string? upnpModel = null, bool? wireless = null, string? mac = null)

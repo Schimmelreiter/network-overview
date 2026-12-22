@@ -30,11 +30,11 @@ public sealed class FingerprintInfo
     public bool Rtsp => Open.TryGetValue(554, out var s) && s.Contains("RTSP/", StringComparison.Ordinal);
 
     public bool Any(string pattern) =>
-        Servers.Concat(Realms).Concat(Titles).Concat(Certs).Concat(Banners).Any(s => Regex.IsMatch(s, pattern, RegexOptions.IgnoreCase));
-    public bool Server(string pattern) => Servers.Any(s => Regex.IsMatch(s, pattern, RegexOptions.IgnoreCase));
-    public bool Realm(string pattern) => Realms.Any(s => Regex.IsMatch(s, pattern, RegexOptions.IgnoreCase));
-    public bool Cert(string pattern) => Certs.Any(s => Regex.IsMatch(s, pattern, RegexOptions.IgnoreCase));
-    public bool Banner(string pattern) => Banners.Any(s => Regex.IsMatch(s, pattern, RegexOptions.IgnoreCase));
+        Servers.Concat(Realms).Concat(Titles).Concat(Certs).Concat(Banners).Any(s => Rx.IsMatch(s, pattern));
+    public bool Server(string pattern) => Servers.Any(s => Rx.IsMatch(s, pattern));
+    public bool Realm(string pattern) => Realms.Any(s => Rx.IsMatch(s, pattern));
+    public bool Cert(string pattern) => Certs.Any(s => Rx.IsMatch(s, pattern));
+    public bool Banner(string pattern) => Banners.Any(s => Rx.IsMatch(s, pattern));
 
     /// <summary>Model text derived from the answers, if any.</summary>
     public string Model()
