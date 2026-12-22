@@ -23,6 +23,7 @@ var tests = new List<(string Name, Action Body)>
     ("Topology: inferred rounds, embedded switch (living room)", () => TopologyTests.InferredRounds(0.0, true, 11)),
     ("Topology: inferred rounds, deaf responder (living room)", () => TopologyTests.InferredRounds(0.0, false, 12)),
     ("Topology: inferred rounds with 3% loss per hop", () => TopologyTests.InferredRounds(0.03, true, 13)),
+    ("Topology: Hello of a late responder during the session check", TopologyTests.LateHello),
     ("Stress: inferred rounds with 3% loss, seeds 21-26", () => { foreach (var sd in new[] { 21, 22, 23, 24, 25, 26 }) { try { TopologyTests.InferredRounds(0.03, sd % 2 == 0, sd); } catch (Exception e) { throw new Exception("seed " + sd + ": " + e.Message); } } }),
     ("Model + layout: merge sources, no crossings", ModelTests.MergeAndLayout),
     ("Model: OpenWrt AP connected via Wi-Fi becomes a repeater", ModelTests.WifiRepeater),
@@ -140,8 +141,54 @@ sealed class TestNet
     }
 }
 
+/// <summary>Delivers the Hello of a responder that was not there during discovery when the mapper sends its
+/// n-th Query (the first Queries check the sessions of the responders found).</summary>
+sealed class LateHelloIO : IFrameIO
+{
+    readonly IFrameIO inner;
+    readonly int atQuery;
+    int queries;
+    byte[]? late;
+    public LateHelloIO(IFrameIO inner, int atQuery) { this.inner = inner; this.atQuery = atQuery; }
+    public void Send(byte[] f)
+    {
+        if (Fr.IsLltd(f) && f[17] == Fr.F_QUERY && ++queries == atQuery)
+        {
+            var src = Fr.Mac("02:00:00:00:99:99");
+            late = Fr.Build(Fr.TOS_TOPO, Fr.F_HELLO, Fr.Bcast, src, Fr.Bcast, src, 0, 20);
+            late[46] = 0x03; late[47] = 4; late[51] = 6;     // medium: Ethernet
+        }
+        inner.Send(f);
+    }
+    public byte[] Receive(int timeoutMs)
+    {
+        if (late != null) { var l = late; late = null; return l; }
+        return inner.Receive(timeoutMs);
+    }
+    public void Close() => inner.Close();
+}
+
 static partial class TopologyTests
 {
+    public static void LateHello()
+    {
+        foreach (int atQuery in new[] { 1, 2, 3 })
+        {
+            var net = new SimNet();
+            var s1 = net.Switch("S1", false); var s2 = net.Switch("S2", false); net.Link(s1, s2);
+            var pc = net.Host("PC", "02:00:00:00:00:01", false, s1, false);
+            net.Host("A", "02:00:00:00:00:02", true, s1, false);
+            net.Host("B", "02:00:00:00:00:03", true, s2, false);
+            net.Host("C", "02:00:00:00:00:04", true, s2, false);
+            var job = new MapperJob { MyMac = pc.Mac, MyWired = true, DiscoverMs = 600, LearnPauseMs = 5 };
+            job.IO = new LateHelloIO(new SimIO(net, pc), atQuery);
+            job.Run();
+            Assert.Equal("", job.Error, $"error (Hello at query {atQuery})");
+            Assert.Equal(3, job.Rounds.Count, "rounds");
+            Assert.True(job.Tree.Any(t => t.IsSwitch && t.Members.Count == 2), "switch with B and C found");
+        }
+    }
+
     public static void Run(double loss, bool wired, int seed)
     {
         var t = new TestNet(loss, wired, seed);
@@ -206,7 +253,7 @@ static partial class TopologyTests
         Assert.Equal(LivingRoomTree, t.Describe(job.Tree), "tree with living-room switch");
     }
 
-    // Netgear Plus switches flood frames addressed to their own management MAC (GS116Ev2 at Hauke's):
+    // Netgear Plus switches flood frames addressed to their own management MAC (GS116Ev2 in the author's network):
     // without the flood test the management address lands on the parent switch.
     public static void FloodingManagement()
     {
@@ -268,15 +315,15 @@ static class ModelTests
         var ad = new AdapterInfo { Name = "Ethernet", Mac = "02:00:00:00:00:01", IPv4 = "192.168.75.60", Prefix = 24, Gateway = "192.168.75.1" };
         var gw = new OpenWrtInfo { Target = "root@192.168.75.1", Name = "Link", MainMac = "02:00:00:00:00:10" };
         gw.Interfaces["br-lan"] = gw.MainMac;
-        var sz = new OpenWrtInfo { Target = "root@192.168.75.6", Name = "WLAN-AP-SZ", MainMac = "80:af:ca:fb:3a:71" };
-        sz.Interfaces["br-lan"] = sz.MainMac; sz.Interfaces["phy1-ap0"] = "82:af:ca:fb:3a:73"; sz.WifiSsid["phy1-ap0"] = "HomeNet";
-        sz.Stations["82:af:ca:fb:3a:2f"] = new OpenWrtStation { Interface = "phy1-ap0", Signal = "-60" };   // repeater uplink
+        var sz = new OpenWrtInfo { Target = "root@192.168.75.6", Name = "WLAN-AP-SZ", MainMac = "80:af:ca:26:b7:b2" };
+        sz.Interfaces["br-lan"] = sz.MainMac; sz.Interfaces["phy1-ap0"] = "82:af:ca:26:b7:b4"; sz.WifiSsid["phy1-ap0"] = "HomeNet";
+        sz.Stations["82:af:ca:26:b7:70"] = new OpenWrtStation { Interface = "phy1-ap0", Signal = "-60" };   // repeater uplink
         sz.Stations["02:00:00:00:00:77"] = new OpenWrtStation { Interface = "phy1-ap0", Signal = "-50" };   // phone
-        var ku = new OpenWrtInfo { Target = "root@192.168.75.7", Name = "WLAN-AP-Kueche", MainMac = "80:af:ca:fb:3a:2d" };
-        ku.Interfaces["br-lan"] = ku.MainMac; ku.Interfaces["phy1-sta0"] = "80:af:ca:fb:3a:2e"; ku.WifiSsid["phy0-ap0"] = "HomeNet";
+        var ku = new OpenWrtInfo { Target = "root@192.168.75.7", Name = "WLAN-AP-Kueche", MainMac = "80:af:ca:26:b7:6e" };
+        ku.Interfaces["br-lan"] = ku.MainMac; ku.Interfaces["phy1-sta0"] = "80:af:ca:26:b7:6f"; ku.WifiSsid["phy0-ap0"] = "HomeNet";
         ku.Stations["02:00:00:00:00:88"] = new OpenWrtStation { Interface = "phy0-ap0", Signal = "-40" };
         // WDS/mesh: both sides list each other; only the forwarding table tells the direction
-        ku.Stations["82:af:ca:fb:3a:73"] = new OpenWrtStation { Interface = "phy1-sta0", Signal = "-60" };
+        ku.Stations["82:af:ca:26:b7:b4"] = new OpenWrtStation { Interface = "phy1-sta0", Signal = "-60" };
         ku.Fdb[gw.MainMac] = "phy1-sta0";
         sz.Fdb[gw.MainMac] = "lan1";
         var data = new ScanData
@@ -423,7 +470,7 @@ static class MiscTests
             "##FDB br-lan 02 11 22 33 44 55 02 00 0a 00 00 00 00 00 00 00",
             "##WIF phy0-ap0 HomeNet",
             "##STA phy0-ap0 aa:bb:cc:dd:ee:ff -55",
-            "##LEASE 1731000000 aa:bb:cc:dd:ee:ff 192.168.75.101 Note20-Ultra-von-Silvia 01:aa",
+            "##LEASE 1731000000 aa:bb:cc:dd:ee:ff 192.168.75.101 Note20-Ultra-von-Eva 01:aa",
             "##LEASE 1731000000 02:11:22:33:44:55 192.168.75.20 * *",
             "##ARP 192.168.75.20 02:11:22:33:44:55 br-lan");
         var o = new OpenWrtInfo { Target = "root@192.168.75.1" };
@@ -434,9 +481,17 @@ static class MiscTests
         Assert.Equal(1, o.Fdb.Count, "local FDB entry skipped");
         Assert.Equal("lan2", o.Fdb["02:11:22:33:44:55"], "FDB port");
         Assert.Equal("-55", o.Stations["aa:bb:cc:dd:ee:ff"].Signal, "station");
-        Assert.Equal("Note20-Ultra-von-Silvia", o.Leases["aa:bb:cc:dd:ee:ff"].Name, "lease name");
+        Assert.Equal("Note20-Ultra-von-Eva", o.Leases["aa:bb:cc:dd:ee:ff"].Name, "lease name");
         Assert.Equal("", o.Leases["02:11:22:33:44:55"].Name, "lease without name");
         Assert.True(!o.Interfaces.ContainsKey("lo"), "loopback ignored");
+
+        // addresses the router knows are contacted before the neighbor table is read:
+        // without the own address and without addresses of other subnets
+        o.Arp["02:00:00:00:00:77"] = "10.0.0.5";
+        o.Leases["02:00:00:00:00:88"] = new OpenWrtLease { IPv4 = "192.168.75.7" };
+        var ips = ScanController.RouterKnownAddresses(new[] { o }, new AdapterInfo { IPv4 = "192.168.75.20", Prefix = 24 });
+        Assert.Equal("192.168.75.7,192.168.75.101", string.Join(",", ips), "addresses known to the router");
+        Assert.Equal(0, ScanController.RouterKnownAddresses(new[] { new OpenWrtInfo { Error = "timeout" } }, new AdapterInfo { IPv4 = "192.168.75.20" }).Count, "unreachable router");
     }
 
     public static void ClassifierEvidence()
@@ -451,28 +506,28 @@ static class MiscTests
         Assert.Equal(DeviceType.Receiver, c.Type, "OpenWebif"); Assert.Equal("Src_Fingerprint", c.Source, "OpenWebif source");
         // Tapo camera: TP-Link certificate + RTSP, name ignored
         var tapo = F(443, 554, 2020, 8800); tapo.Certs.Add("C=US, O=TPRI, CN=TPRI-DEVICE");
-        Assert.Equal(DeviceType.Camera, K("6c:4c:bc:71:4f:d5", "Haustuer", tapo).Type, "Tapo");
+        Assert.Equal(DeviceType.Camera, K("6c:4c:bc:9c:cd:16", "Haustuer", tapo).Type, "Tapo");
         // Wansview via ONVIF
         var onvif = F(80, 554, 8899); onvif.Onvif = true; onvif.OnvifManufacturer = "WVC"; onvif.OnvifModel = "Q5";
         Assert.Equal(DeviceType.Camera, K("02:00:00:00:00:02", "", onvif).Type, "ONVIF");
         Assert.Equal("WVC Q5", onvif.Model(), "ONVIF model");
         // ems-esp via its web server, Magic Home lamp
         var ems = F(23, 80); ems.Servers.Add("ems-esp");
-        Assert.Equal(DeviceType.HeatingController, K("88:57:21:c0:fc:e8", "", ems).Type, "ems-esp");
+        Assert.Equal(DeviceType.HeatingController, K("88:57:21:ec:7a:29", "", ems).Type, "ems-esp");
         var mh = F(5577); mh.MagicHomeModel = "AK001-ZJ21412";
-        Assert.Equal(DeviceType.Lamp, K("08:65:f0:7c:04:23", "", mh).Type, "Magic Home");
-        Assert.Equal(DeviceType.Lamp, K("08:65:f0:7c:04:23", "", F(5577)).Type, "Magic Home port without discovery answer");
+        Assert.Equal(DeviceType.Lamp, K("08:65:f0:a7:81:64", "", mh).Type, "Magic Home");
+        Assert.Equal(DeviceType.Lamp, K("08:65:f0:a7:81:64", "", F(5577)).Type, "Magic Home port without discovery answer");
         // Fire TV via SSDP USN, without vendor (LAN adapter MAC) and without name
         var sd = new SsdpDevice(); sd.Usns.Add("uuid:NFANDROID2-PRV-FIRETVSTICK2021-AMAZOAFTKA-20778-6B9B::upnp:rootdevice");
-        Assert.Equal(DeviceType.FireTv, K("3c:18:a0:a1:b8:45", "", null, sd, wireless: false).Type, "Fire TV SSDP");
+        Assert.Equal(DeviceType.FireTv, K("3c:18:a0:cd:35:86", "", null, sd, wireless: false).Type, "Fire TV SSDP");
         // Echo: Amazon MAC + ports, model only from the name
         var echo = F(4070, 5541, 55443);
-        Assert.Equal(DeviceType.EchoSpot, K("18:0b:1b:27:97:ec", "Echo-Spot-Kueche", echo).Type, "Echo Spot by name");
-        Assert.Equal(DeviceType.EchoDot, K("18:0b:1b:27:97:ec", "Echo-Spot-Kueche", echo, useNames: false).Type, "Echo without names");
-        Assert.Equal(DeviceType.FireTv, K("a4:02:b7:fe:65:1a", "", F(8009, 9080, 55443)).Type, "Amazon with Netflix/Cast ports");
+        Assert.Equal(DeviceType.EchoSpot, K("18:0b:1b:53:15:2d", "Echo-Spot-Kueche", echo).Type, "Echo Spot by name");
+        Assert.Equal(DeviceType.EchoDot, K("18:0b:1b:53:15:2d", "Echo-Spot-Kueche", echo, useNames: false).Type, "Echo without names");
+        Assert.Equal(DeviceType.FireTv, K("a4:02:b7:29:e2:5b", "", F(8009, 9080, 55443)).Type, "Amazon with Netflix/Cast ports");
         // names off: a Samsung phone stays a computer, names on: phone
-        Assert.Equal(DeviceType.Computer, K("8c:b8:4a:f6:db:89", "Galaxy-Note10-von-Hauke", null, null, false).Type, "names off");
-        c = K("8c:b8:4a:f6:db:89", "Galaxy-Note10-von-Hauke");
+        Assert.Equal(DeviceType.Computer, K("8c:b8:4a:22:58:ca", "Galaxy-Note10-von-Jan", null, null, false).Type, "names off");
+        c = K("8c:b8:4a:22:58:ca", "Galaxy-Note10-von-Jan");
         Assert.Equal(DeviceType.Phone, c.Type, "names on"); Assert.Equal("Src_Name", c.Source, "name source");
         // a name never overrides strong evidence
         Assert.Equal(DeviceType.Receiver, K("02:00:00:00:00:01", "Drucker", e2).Type, "name does not override");
@@ -535,6 +590,15 @@ static class MiscTests
         pkt.AddRange(enc); pkt.AddRange(new byte[] { 1, 2, 3, 4, 0, 0, 0xAA, 0x55 });
         var d = pkt.ToArray();
         Assert.True(Fingerprint.TuyaDecode(d, d.Length).Contains("\"version\":\"3.3\""), "Tuya decoded");
+        Assert.Equal("3.3", Fingerprint.TuyaAnnouncement(d, d.Length), "Tuya version");
+        // other datagrams on the Tuya ports do not make their sender a Tuya device
+        var other = Encoding.ASCII.GetBytes("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\r\n");
+        Assert.Equal("", Fingerprint.TuyaAnnouncement(other, other.Length), "foreign datagram");
+        Assert.Equal("", Fingerprint.TuyaAnnouncement(new byte[] { 0, 0, 0x55, 0xAA }, 4), "too short");
+        var v35 = new byte[40]; v35[2] = 0x66; v35[3] = 0x99;
+        Assert.Equal("3.5", Fingerprint.TuyaAnnouncement(v35, v35.Length), "Tuya 3.5 frame");
+        var unreadable = new byte[40]; unreadable[2] = 0x55; unreadable[3] = 0xAA;
+        Assert.Equal("?", Fingerprint.TuyaAnnouncement(unreadable, unreadable.Length), "Tuya frame that cannot be read");
     }
 
     public static void EasySmartPackets()
@@ -542,7 +606,7 @@ static class MiscTests
         // known first bytes of the TP-Link key stream: an all-zero packet encrypts to the key stream itself
         var ks = EasySmart.Crypt(new byte[4]);
         Assert.True(ks.Length == 4 && EasySmart.Crypt(ks).All(b => b == 0), "RC4 is symmetric");
-        var host = new byte[] { 0xd8, 0x43, 0xae, 0x43, 0x15, 0x1a };
+        var host = new byte[] { 0xd8, 0x43, 0xae, 0x6e, 0x92, 0x5b };
         var probe = EasySmart.Build(0, new byte[6], host, 42, Array.Empty<(ushort, byte[])>());
         Assert.Equal(36, probe.Length, "probe length");
         Assert.True(probe[0] == 1 && probe[1] == 0 && probe[21] == 36 && probe[15] == 42, "probe header");
@@ -570,34 +634,34 @@ static class MiscTests
         var o = new OpenWrtInfo();
         OpenWrtClient.Parse(string.Join("\n", new[]
         {
-            "##HOST Link", "##IF br-lan 14:91:82:37:73:0d", "##LOGDHCP 1",
+            "##HOST Link", "##IF br-lan 14:91:82:62:f0:4e", "##LOGDHCP 1",
             "##DHCP Wed Nov 11 10:00:01 2026 daemon.info dnsmasq-dhcp[1234]: 3542124876 vendor class: android-dhcp-14",
-            "##DHCP Wed Nov 11 10:00:01 2026 daemon.info dnsmasq-dhcp[1234]: 3542124876 DHCPREQUEST(br-lan) 192.168.75.105 8c:b8:4a:f6:db:89",
-            "##DHCP Wed Nov 11 10:00:01 2026 daemon.info dnsmasq-dhcp[1234]: 3542124876 DHCPACK(br-lan) 192.168.75.105 8c:b8:4a:f6:db:89 Galaxy",
+            "##DHCP Wed Nov 11 10:00:01 2026 daemon.info dnsmasq-dhcp[1234]: 3542124876 DHCPREQUEST(br-lan) 192.168.75.105 8c:b8:4a:22:58:ca",
+            "##DHCP Wed Nov 11 10:00:01 2026 daemon.info dnsmasq-dhcp[1234]: 3542124876 DHCPACK(br-lan) 192.168.75.105 8c:b8:4a:22:58:ca Galaxy",
             "##DHCP Wed Nov 11 10:05:00 2026 daemon.info dnsmasq-dhcp[1234]: 99 vendor class: MSFT 5.0",
-            "##DHCP Wed Nov 11 10:05:00 2026 daemon.info dnsmasq-dhcp[1234]: 99 DHCPDISCOVER(br-lan) d8:43:ae:43:15:1a",
+            "##DHCP Wed Nov 11 10:05:00 2026 daemon.info dnsmasq-dhcp[1234]: 99 DHCPDISCOVER(br-lan) d8:43:ae:6e:92:5b",
             "##DHCP Wed Nov 11 10:06:00 2026 daemon.info dnsmasq-dhcp[1234]: 100 vendor class: udhcp 1.36.1",
         }), o);
-        Assert.Equal("android-dhcp-14", o.DhcpVendor.GetValueOrDefault("8c:b8:4a:f6:db:89") ?? "", "android");
-        Assert.Equal("MSFT 5.0", o.DhcpVendor.GetValueOrDefault("d8:43:ae:43:15:1a") ?? "", "windows");
+        Assert.Equal("android-dhcp-14", o.DhcpVendor.GetValueOrDefault("8c:b8:4a:22:58:ca") ?? "", "android");
+        Assert.Equal("MSFT 5.0", o.DhcpVendor.GetValueOrDefault("d8:43:ae:6e:92:5b") ?? "", "windows");
         Assert.Equal(2, o.DhcpVendor.Count, "transaction without MAC ignored");
         Assert.True(o.LogDhcp, "logdhcp");
 
         Classification K(string mac, string dhcp, string name = "", bool? wireless = true) =>
             DeviceClassifier.Classify(new DeviceEvidence { Mac = mac, Vendor = VendorDb.Lookup(mac), Name = name, DhcpVendor = dhcp, Wireless = wireless });
-        var c = K("8c:b8:4a:f6:db:89", "android-dhcp-14");
+        var c = K("8c:b8:4a:22:58:ca", "android-dhcp-14");
         Assert.Equal(DeviceType.Phone, c.Type, "Android phone"); Assert.Equal("Src_Dhcp", c.Source, "source"); Assert.Equal("Android 14", c.Detail, "detail");
-        Assert.Equal(DeviceType.Tablet, K("8c:83:e1:f4:90:aa", "android-dhcp-13", "quattrotab").Type, "tablet by name");
-        Assert.Equal(DeviceType.Phone, K("00:50:b6:6c:bf:11", "android-dhcp-14", "", false).Type, "Android phone on a USB-C dock");
+        Assert.Equal(DeviceType.Tablet, K("8c:83:e1:20:0d:eb", "android-dhcp-13", "quattrotab").Type, "tablet by name");
+        Assert.Equal(DeviceType.Phone, K("00:50:b6:98:3c:52", "android-dhcp-14", "", false).Type, "Android phone on a USB-C dock");
         Assert.Equal(DeviceType.Tv, DeviceClassifier.Classify(new DeviceEvidence { Vendor = "TP Vision Belgium NV", DhcpVendor = "android-dhcp-11", Wireless = false }).Type, "Android TV by vendor");
         // multi-boot PC: the OS from DHCP is not remembered
         var kd = new KnownDevices();
-        kd.Apply("d8:43:ae:43:15:1a", new Classification(DeviceType.Computer, "Src_Dhcp", "Windows"), "", out _);
+        kd.Apply("d8:43:ae:6e:92:5b", new Classification(DeviceType.Computer, "Src_Dhcp", "Windows"), "", out _);
         Assert.True(kd.Devices.Count == 0, "Windows not remembered");
-        Assert.Equal(DeviceType.EchoDot, DeviceClassifier.Classify(new DeviceEvidence { Mac = "18:0b:1b:27:97:ec", Vendor = VendorDb.Lookup("18:0b:1b:27:97:ec"),
+        Assert.Equal(DeviceType.EchoDot, DeviceClassifier.Classify(new DeviceEvidence { Mac = "18:0b:1b:53:15:2d", Vendor = VendorDb.Lookup("18:0b:1b:53:15:2d"),
             DhcpVendor = "android-dhcp-9", Fingerprint = new FingerprintInfo { Open = { [4070] = "" } }, Wireless = true }).Type, "Fire OS Echo stays Echo");
-        Assert.Equal(DeviceType.Computer, K("d8:43:ae:43:15:1a", "MSFT 5.0").Type, "Windows");
-        Assert.Equal("Src_Dhcp", K("d8:43:ae:43:15:1a", "MSFT 5.0").Source, "Windows source");
+        Assert.Equal(DeviceType.Computer, K("d8:43:ae:6e:92:5b", "MSFT 5.0").Type, "Windows");
+        Assert.Equal("Src_Dhcp", K("d8:43:ae:6e:92:5b", "MSFT 5.0").Source, "Windows source");
     }
 
     public static void KnownAndCache()
@@ -605,20 +669,24 @@ static class MiscTests
         var path = Path.Combine(Path.GetTempPath(), "no-known-" + Guid.NewGuid() + ".json");
         var k = new KnownDevices();
         var strong = new Classification(DeviceType.Tv, "Src_Ssdp", "");
-        k.Apply("24:fc:e5:90:83:d4", strong, "Samsung TV", out _);
+        k.Apply("24:fc:e5:bc:01:15", strong, "Samsung TV", out _);
         k.Save(path);
         var k2 = KnownDevices.Load(path);
-        var weak = k2.Apply("24:FC:E5:90:83:D4", new Classification(DeviceType.Computer, "Src_Default"), "", out var model);
+        var weak = k2.Apply("24:FC:E5:BC:01:15", new Classification(DeviceType.Computer, "Src_Default"), "", out var model);
         Assert.Equal(DeviceType.Tv, weak.Type, "remembered type"); Assert.Equal("Src_Previous", weak.Source, "remembered source"); Assert.Equal("Samsung TV", model, "remembered model");
         // a type refined by name is not replaced by the remembered one
-        var named = k2.Apply("24:fc:e5:90:83:d4", new Classification(DeviceType.Phone, "Src_Name"), "", out _);
+        var named = k2.Apply("24:fc:e5:bc:01:15", new Classification(DeviceType.Phone, "Src_Name"), "", out _);
         Assert.Equal(DeviceType.Phone, named.Type, "named type kept");
+        // a wrong remembered type can be dropped
+        Assert.True(k2.Forget("24:FC:E5:BC:01:15"), "forget");
+        Assert.True(!k2.Forget("24:fc:e5:bc:01:15"), "forget twice");
+        Assert.Equal("Src_Default", k2.Apply("24:fc:e5:bc:01:15", new Classification(DeviceType.Computer, "Src_Default"), "", out _).Source, "forgotten");
         File.Delete(path);
 
         var m = new NetworkModel();
         m.Add(new Node { Key = "#internet", Kind = NodeKind.Internet, Name = "Internet", Virtual = true });
         var gw = m.Add(new Node { Key = "gw", Kind = NodeKind.Gateway, IPv4 = "192.168.75.1", Parent = "#internet", IsGateway = true });
-        var cam = m.Add(new Node { Key = "cam", Name = "Orwell", IPv4 = "192.168.75.12", Mac = "68:1d:ef:5f:06:75", Parent = "gw", DeviceType = DeviceType.Camera, Source = "Src_Fingerprint" });
+        var cam = m.Add(new Node { Key = "cam", Name = "Orwell", IPv4 = "192.168.75.12", Mac = "68:1d:ef:8a:83:b6", Parent = "gw", DeviceType = DeviceType.Camera, Source = "Src_Fingerprint" });
         cam.Streams.Add("http://192.168.75.12:9081/");
         cam.Notes.Add("note");
         var mp = Path.Combine(Path.GetTempPath(), "no-map-" + Guid.NewGuid() + ".json");
@@ -630,7 +698,14 @@ static class MiscTests
         Assert.Equal("gw", c2.Parent ?? "", "parent restored");
         Assert.Equal("http://192.168.75.12:9081/", c2.Streams.FirstOrDefault() ?? "", "streams restored");
         Assert.True(r.Layout.Width > 0, "layout computed");
+        // a cancelled or failed scan does not replace a complete map, a complete one always does
+        var incomplete = new ScanResult { Model = m, Status = "cancelled", Incomplete = true };
+        Assert.True(!MapCache.ShouldReplace(incomplete, mp), "incomplete result keeps the complete map");
+        Assert.True(MapCache.ShouldReplace(new ScanResult { Model = m, Status = "ok" }, mp), "complete result replaces");
+        MapCache.Save(incomplete, mp);
+        Assert.True(MapCache.ShouldReplace(incomplete, mp), "incomplete result replaces an incomplete map");
         File.Delete(mp);
+        Assert.True(MapCache.ShouldReplace(incomplete, mp), "no map yet");
     }
 
     public static void Classifier()
@@ -644,10 +719,10 @@ static class MiscTests
         C(DeviceType.GoogleSpeaker, "Google, Inc.", "Google-Home-Mini");
         C(DeviceType.GoogleDisplay, "Google, Inc.", "Nest-Hub-Kueche");
         C(DeviceType.Chromecast, "Google, Inc.", "Chromecast-WZ");
-        C(DeviceType.Phone, "", "Galaxy-Note10-von-Hauke");
-        C(DeviceType.Phone, "", "S24-Ultra-von-Hauke");
+        C(DeviceType.Phone, "", "Galaxy-Note10-von-Jan");
+        C(DeviceType.Phone, "", "S24-Ultra-von-Jan");
         C(DeviceType.Phone, "", "A30s-von-Beate");
-        C(DeviceType.Phone, "", "Note20-Ultra-von-Silvia");
+        C(DeviceType.Phone, "", "Note20-Ultra-von-Eva");
         C(DeviceType.HeatingController, "Espressif Inc.", "ems-esp");
         C(DeviceType.HeatingController, "ROBERT BOSCH GmbH", "Buderus");
         C(DeviceType.HeatingController, "", "TC100-Wohnzimmer");
@@ -664,13 +739,13 @@ static class MiscTests
         C(DeviceType.Computer, "", "wansview-q5");
         C(DeviceType.Computer, "", "Camino-PC");
         DeviceType M(string mac, string name) => DeviceClassifier.Classify(VendorDb.Lookup(mac), name, null, false, null, true, mac);
-        Assert.Equal(DeviceType.Camera, M("4c:2f:7b:c7:e4:f5", "Wichs-Cam"), "Wansview (AltoBeam)");
-        Assert.Equal(DeviceType.Camera, M("e0:09:bf:67:37:eb", ""), "Wansview (Tong Bo Wei) without name");
-        Assert.Equal(DeviceType.AirConditioner, M("3c:e1:a1:9a:62:80", "Klima-Buero"), "Fujitsu General Wi-Fi adapter");
-        Assert.Equal(DeviceType.Iot, M("00:1c:c2:b4:d6:c3", "Luefter-Bad"), "Dreo fan heater");
-        Assert.Equal(DeviceType.Lamp, M("08:65:f0:7c:04:23", "X-Buero-Mitte"), "Zengge smart lamp");
-        Assert.Equal(DeviceType.Iot, M("1c:69:20:2e:85:38", "X-Sense-Basis"), "X-Sense base station");
-        Assert.Equal(DeviceType.Iot, M("7c:fa:80:17:6f:81", ""), "Worx Landroid without name");
+        Assert.Equal(DeviceType.Camera, M("4c:2f:7b:f3:62:36", "Wichs-Cam"), "Wansview (AltoBeam)");
+        Assert.Equal(DeviceType.Camera, M("e0:09:bf:92:b5:2c", ""), "Wansview (Tong Bo Wei) without name");
+        Assert.Equal(DeviceType.AirConditioner, M("3c:e1:a1:c5:df:c1", "Klima-Buero"), "Fujitsu General Wi-Fi adapter");
+        Assert.Equal(DeviceType.Iot, M("00:1c:c2:e0:54:04", "Luefter-Bad"), "Dreo fan heater");
+        Assert.Equal(DeviceType.Lamp, M("08:65:f0:a7:81:64", "X-Buero-Mitte"), "Zengge smart lamp");
+        Assert.Equal(DeviceType.Iot, M("1c:69:20:5a:02:79", "X-Sense-Basis"), "X-Sense base station");
+        Assert.Equal(DeviceType.Iot, M("7c:fa:80:42:ec:c2", ""), "Worx Landroid without name");
         Assert.Equal(DeviceType.FireTv, DeviceClassifier.Classify("", "Amazon-WZ", null, false, null, false), "wired Amazon device");
         Assert.Equal(DeviceType.AmazonDevice, DeviceClassifier.Classify("", "Amazon-WZ", null, false, null, true), "Amazon device via Wi-Fi");
         C(DeviceType.AirConditioner, "Espressif Inc.", "Klima-WZ");
@@ -686,8 +761,8 @@ static class MiscTests
 
     public static void Vendors()
     {
-        Assert.Equal("ROBERT BOSCH GmbH", VendorDb.Lookup("00:60:34:34:15:89"), "Bosch (entry with aligned columns)");
-        Assert.Equal("Netgear", VendorDb.Lookup("bc:a5:11:35:49:fb"), "Netgear GS308E");
+        Assert.Equal("ROBERT BOSCH GmbH", VendorDb.Lookup("00:60:34:5f:92:ca"), "Bosch (entry with aligned columns)");
+        Assert.Equal("Netgear", VendorDb.Lookup("bc:a5:11:60:c7:3c"), "Netgear GS308E");
         Assert.True(VendorDb.Lookup("00:17:32:00:00:01").Contains("\"RISSA\""), "escaped quotes");
         Assert.True(VendorDb.Lookup("00:71:47:12:34:56").Contains("Amazon"), "Amazon OUI");
         Assert.Equal("", VendorDb.Lookup("02:71:47:12:34:56"), "randomized MAC has no vendor");
@@ -713,8 +788,8 @@ static class MiscTests
     {
         var found = new Dictionary<string, NsdpDevice>();
         var r = new List<byte> { 0x01, 0x02, 0, 0, 0, 0, 0, 0 };
-        r.AddRange(new byte[] { 0xd8, 0x43, 0xae, 0x43, 0x15, 0x1a });   // host
-        r.AddRange(new byte[] { 0x38, 0x94, 0xed, 0x2f, 0x07, 0x7d });   // device
+        r.AddRange(new byte[] { 0xd8, 0x43, 0xae, 0x6e, 0x92, 0x5b });   // host
+        r.AddRange(new byte[] { 0x38, 0x94, 0xed, 0x5a, 0x84, 0xbe });   // device
         r.AddRange(new byte[] { 0, 0, 0, 1 });
         r.AddRange(Encoding.ASCII.GetBytes("NSDP"));
         r.AddRange(new byte[4]);
@@ -725,8 +800,8 @@ static class MiscTests
         Tlv(0x0C00, new byte[] { 1, 5, 0 });
         Tlv(0x0C00, new byte[] { 2, 0, 0 });
         r.AddRange(new byte[] { 0xFF, 0xFF, 0, 0 });
-        Assert.Equal("38:94:ed:2f:07:7d", Nsdp.ParseResponse(r.ToArray(), found), "device MAC");
-        var d = found["38:94:ed:2f:07:7d"];
+        Assert.Equal("38:94:ed:5a:84:be", Nsdp.ParseResponse(r.ToArray(), found), "device MAC");
+        var d = found["38:94:ed:5a:84:be"];
         Assert.Equal("GS116Ev2", d.Model, "model");
         Assert.Equal("Switch-Recv", d.Name, "name");
         Assert.Equal("192.168.75.3", d.IPv4, "ip");
@@ -761,7 +836,7 @@ static class MiscTests
         Assert.Equal(DeviceType.EchoDot, DeviceClassifier.Classify("Amazon Technologies Inc.", "", none, false), "Echo none.local");
         var pilot = H("192.168.75.243", "HomePilot.local", ("_homepilot._tcp", ""));
         Assert.Equal(DeviceType.Iot, DeviceClassifier.Classify("", "", pilot, false), "HomePilot");
-        var matter = H("192.168.75.238", "446A58E6BC0C.local", ("_matter._tcp", ""));
+        var matter = H("192.168.75.238", "446A5812394D.local", ("_matter._tcp", ""));
         Assert.Equal(DeviceType.Iot, DeviceClassifier.Classify("", "", matter, false), "Matter device");
         var ha = H("192.168.75.10", "himbeere.local", ("_smb._tcp", ""), ("_home-assistant._tcp", ""), ("_matter._tcp", ""));
         Assert.Equal(DeviceType.Computer, DeviceClassifier.Classify("Raspberry Pi Trading Ltd", "himbeere", ha, false), "Home Assistant host");

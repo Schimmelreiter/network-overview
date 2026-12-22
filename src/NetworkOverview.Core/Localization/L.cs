@@ -174,6 +174,8 @@ public static class L
         ["Streams"] = new[] { "Videostreams", "Video streams", "Flujos de vídeo", "Flux vidéo" },
         ["WakeOnLan"] = new[] { "Aufwecken (Wake-on-LAN)", "Wake up (Wake-on-LAN)", "Despertar (Wake-on-LAN)", "Réveiller (Wake-on-LAN)" },
         ["WakeSent"] = new[] { "Weckpaket an {0} gesendet.", "Wake-up packet sent to {0}.", "Paquete de activación enviado a {0}.", "Paquet de réveil envoyé à {0}." },
+        ["ForgetType"] = new[] { "Gemerkten Gerätetyp vergessen", "Forget remembered device type", "Olvidar el tipo de dispositivo recordado", "Oublier le type d’appareil mémorisé" },
+        ["TypeForgotten"] = new[] { "Gemerkter Typ von {0} gelöscht – er wird beim nächsten Scan neu bestimmt.", "Remembered type of {0} deleted – it is determined again by the next scan.", "Tipo recordado de {0} eliminado: se determinará de nuevo en el próximo escaneo.", "Type mémorisé de {0} supprimé – il sera déterminé à nouveau lors de la prochaine analyse." },
         ["Kind_Switch"] = new[] { "Switch", "Switch", "Switch", "Switch" },
         ["Kind_AccessPoint"] = new[] { "Zugangspunkt", "Access point", "Punto de acceso", "Point d’accès" },
         ["Kind_Repeater"] = new[] { "WLAN-Repeater", "Wi-Fi repeater", "Repetidor Wi-Fi", "Répéteur Wi-Fi" },

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing.Imaging;
 using Microsoft.Win32;
 using NetworkOverview.Core;
+using NetworkOverview.Core.Devices;
 using NetworkOverview.Core.Lltd;
 using NetworkOverview.Core.Localization;
 using NetworkOverview.Core.Model;
@@ -30,7 +31,7 @@ public sealed class MainForm : Form
     readonly ToolStripStatusLabel status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     readonly ToolStripProgressBar progress = new() { Visible = false, Width = 160 };
     readonly ContextMenuStrip ctx = new();
-    readonly ToolStripMenuItem miWeb = new(), miShare = new(), miIp = new(), miMac = new(), miDetails = new(), miStreams = new(), miWake = new();
+    readonly ToolStripMenuItem miWeb = new(), miShare = new(), miIp = new(), miMac = new(), miDetails = new(), miStreams = new(), miWake = new(), miForget = new();
 
     List<AdapterInfo> adapters = new();
     ScanController? scan;
@@ -59,7 +60,7 @@ public sealed class MainForm : Form
         Controls.Add(split);
         Controls.Add(bar);
         Controls.Add(statusStrip);
-        ctx.Items.AddRange(new ToolStripItem[] { miWeb, miShare, miStreams, miIp, miMac, miWake, new ToolStripSeparator(), miDetails });
+        ctx.Items.AddRange(new ToolStripItem[] { miWeb, miShare, miStreams, miIp, miMac, miWake, miForget, new ToolStripSeparator(), miDetails });
 
         btnScan.Click += (_, _) => { if (scan != null) { scan.Cancel(); status.Text = L.T("StatusCancelling"); } else _ = StartScan(); };
         btnSettings.Click += (_, _) => ShowSettings();
@@ -99,6 +100,13 @@ public sealed class MainForm : Form
             try { WindowsNet.WakeOnLan(ctxNode.Mac, ad.IPv4, ad.Prefix); status.Text = L.T("WakeSent", ctxNode.Title); }
             catch (Exception ex) { status.Text = ex.Message; }
         };
+        miForget.Click += (_, _) =>
+        {
+            if (ctxNode == null || ctxNode.Mac.Length == 0 || scan != null) return;
+            var known = KnownDevices.Load();
+            if (known.Forget(ctxNode.Mac)) known.Save();
+            status.Text = L.T("TypeForgotten", ctxNode.Title);
+        };
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         ApplyTexts();
@@ -109,13 +117,6 @@ public sealed class MainForm : Form
     {
         base.OnShown(e);
         split.SplitterDistance = (int)(split.Height * 0.68);
-        adapters = WindowsNet.GetAdapters();
-        foreach (var a in adapters) cbAdapter.Items.Add(a.ToString());
-        if (adapters.Count == 0)
-        {
-            MessageBox.Show(this, L.T("NoAdapter"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
         // check Npcap before the first scan; selecting the adapter must not start a scan during start-up
         npcap = PcapIO.IsAvailable();
         if (cfg.ShowLastMap && MapCache.Load(out var cachedAt) is { } cached)
@@ -125,9 +126,15 @@ public sealed class MainForm : Form
             FillList();
             status.Text = L.T("StatusCached", cachedAt.ToString("g"));
         }
-        int sel = Math.Max(0, adapters.FindIndex(a => a.Name == cfg.Adapter));
-        cbAdapter.SelectedIndex = sel;
+        ReloadAdapters();
         initializing = false;
+        if (adapters.Count == 0)
+        {
+            // "Refresh" reads the adapters again, so the program stays usable once the network is up
+            MessageBox.Show(this, L.T("NoAdapter"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            status.Text = L.T("NoAdapter");
+            return;
+        }
         if (!npcap && MessageBox.Show(this, L.T("NpcapMissingDialog"), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
             Open("https://npcap.com/#download");
         _ = StartScan();
@@ -168,16 +175,41 @@ public sealed class MainForm : Form
         btnZoomIn.ToolTipText = L.T("ZoomIn");
         btnZoomOut.ToolTipText = L.T("ZoomOut");
         miWeb.Text = L.T("OpenWeb"); miShare.Text = L.T("ShowShares"); miIp.Text = L.T("CopyIp"); miMac.Text = L.T("CopyMac"); miDetails.Text = L.T("Details");
-        miStreams.Text = L.T("Streams"); miWake.Text = L.T("WakeOnLan");
+        miStreams.Text = L.T("Streams"); miWake.Text = L.T("WakeOnLan"); miForget.Text = L.T("ForgetType");
         list.Columns.Clear();
         foreach (var (key, width) in new[] { ("ColName", 170), ("ColIPv4", 105), ("ColMac", 120), ("ColVendor", 150), ("ColType", 120), ("ColMedium", 95), ("ColLink", 85), ("ColSsid", 100), ("ColLltd", 45), ("ColConnectedTo", 160) })
             list.Columns.Add(L.T(key), LogicalToDeviceUnits(width));
         FillList();
     }
 
+    /// <summary>Reads the adapter list again (adapters come and go: Wi-Fi, docking station, VPN) and keeps the selection.</summary>
+    void ReloadAdapters()
+    {
+        string selectedId = cbAdapter.SelectedIndex >= 0 && cbAdapter.SelectedIndex < adapters.Count ? adapters[cbAdapter.SelectedIndex].Id : "";
+        var fresh = WindowsNet.GetAdapters();
+        bool same = cbAdapter.Items.Count == fresh.Count && fresh.Select(a => a.Id).SequenceEqual(adapters.Select(a => a.Id));
+        adapters = fresh;
+        if (same) return;
+        bool wasInitializing = initializing;
+        initializing = true;        // changing the selection here must not start a scan
+        try
+        {
+            cbAdapter.Items.Clear();
+            foreach (var a in adapters) cbAdapter.Items.Add(a.ToString());
+            // the adapter the user chose, else the one that was selected, else the first (the one with a gateway)
+            int sel = adapters.FindIndex(a => a.Name == cfg.Adapter);
+            if (sel < 0 && selectedId.Length > 0) sel = adapters.FindIndex(a => a.Id == selectedId);
+            if (sel < 0 && adapters.Count > 0) sel = 0;
+            cbAdapter.SelectedIndex = sel;
+        }
+        finally { initializing = wasInitializing; }
+    }
+
     async Task StartScan()
     {
-        if (cbAdapter.SelectedIndex < 0 || scan != null) return;
+        if (scan != null) return;
+        ReloadAdapters();
+        if (cbAdapter.SelectedIndex < 0) { status.Text = L.T("NoAdapter"); return; }
         var ad = adapters[cbAdapter.SelectedIndex];
         scan = new ScanController();
         SetBusy(true);
@@ -195,7 +227,7 @@ public sealed class MainForm : Form
         {
             var r = await scan.RunAsync(ad, cfg, npcap, prog);
             result = r;
-            if (r.Model.All.Any(n => n.Kind == NodeKind.Device && !n.IsSelf)) MapCache.Save(r);
+            if (r.Model.All.Any(n => n.Kind == NodeKind.Device && !n.IsSelf) && MapCache.ShouldReplace(r)) MapCache.Save(r);
             lastLog = r.Log;
             ShowWarnings(r.Warnings);
             UpdateAdapter(r.Adapter);
@@ -309,6 +341,9 @@ public sealed class MainForm : Form
         bool ip = n.IPv4.Length > 0;
         miWeb.Enabled = ip; miShare.Enabled = ip; miIp.Enabled = ip; miMac.Enabled = n.Mac.Length > 0;
         miWake.Visible = n.Mac.Length > 0 && !n.IsSelf && n.Kind == NodeKind.Device;
+        // a remembered type (devices.json) that is wrong would otherwise stay for good
+        miForget.Visible = n.Mac.Length > 0 && n.Kind == NodeKind.Device && n.Source == "Src_Previous";
+        miForget.Enabled = scan == null;
         miStreams.DropDownItems.Clear();
         foreach (var s in n.Streams)
         {

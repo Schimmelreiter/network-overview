@@ -45,11 +45,13 @@ ermittelt die Switch-Struktur mit demselben Verfahren wie Windows 7: dem Protoko
   `uci set dhcp.@dnsmasq[0].logdhcp=1; uci commit dhcp; /etc/init.d/dnsmasq restart`.
   Ein Gerät erscheint nach seiner nächsten DHCP-Erneuerung; das Scan-Protokoll vermerkt, wenn der
   Router sie nicht protokolliert.
-- **Letzte Karte beim Start**: Die vorige Karte erscheint sofort, während neu gescannt wird.
+- **Letzte Karte beim Start**: Die vorige Karte erscheint sofort, während neu gescannt wird. Ein
+  abgebrochener oder fehlgeschlagener Scan ersetzt keine vollständige Karte (außer sie ist älter als
+  eine Woche).
 - Hell- und Dunkelmodus nach Windows-Einstellung, Sprachen Deutsch, Englisch, Spanisch und
   Französisch.
 - Tooltips und Details, Kontextmenü (Weboberfläche, Freigaben, Videostreams von motionEye-Servern,
-  Wake-on-LAN, Adressen kopieren), Zoom
+  Wake-on-LAN, Adressen kopieren, gemerkten Gerätetyp vergessen), Zoom
   (Strg + Mausrad), Export als PNG, Protokoll des Scans.
 
 ## Voraussetzungen
@@ -106,7 +108,9 @@ dauert wenige Sekunden bis mehrere Minuten – grob *n²/2 + n·m* Tests zu je e
 
 Die Einstellungen liegen in `%APPDATA%\NetworkOverview\config.json`, die letzte Karte in
 `lastmap.json` und die erkannten Gerätetypen je MAC-Adresse in `devices.json` im selben Ordner.
-OpenWrt-Geräte, die nicht auf Ping antworten (ausgeschaltet), werden ohne Warnung übersprungen.
+Stammt der Typ eines Geräts aus einem früheren Scan, steht das in seinen Details; ist er falsch,
+entfernt „Gemerkten Gerätetyp vergessen“ im Kontextmenü den Eintrag. OpenWrt-Geräte, die nicht auf
+Ping antworten (ausgeschaltet), werden ohne Warnung übersprungen.
 
 Probleme während eines Scans (keine gültige IPv4-Adresse, OpenWrt-Geräte nicht erreichbar,
 LLTD-Responder, die keine Testrahmen empfangen, …) erscheinen in einem Hinweisbalken über der Karte;
