@@ -63,8 +63,12 @@ ermittelt die Switch-Struktur mit demselben Verfahren wie Windows 7: dem Protoko
   Ergebnis:
   - Windows: eingebaut. Das Netzwerkprofil muss *Privat* sein, und in den Adaptereigenschaften muss
     „Antwort für Verbindungsschicht-Topologieerkennung“ aktiviert sein.
-  - Linux / OpenWrt: ein LLTD-Responder-Dienst (z. B. `lld2d` oder
-    [LLTDResponder](https://github.com/d3vi1/LLTDResponder)).
+  - Linux / OpenWrt: der Responder [**lltd**](https://github.com/Schimmelreiter/lltd). Es gibt
+    Pakete für OpenWrt (über [openwrt-feed](https://github.com/Schimmelreiter/openwrt-feed)),
+    Debian, Raspberry Pi OS und OpenATV/Enigma2-Receiver. Er nimmt auch auf Bridges und
+    DSA-Switch-Chips (OpenWrt-Router und -Access-Points) korrekt an den Topologietests teil, wo
+    ältere Responder wie `lld2d` ungültige Runden liefern. Installation und Optionen stehen in
+    seiner README.
 - Optional: das Windows-Feature **OpenSSH-Client** und Schlüssel-Login auf den OpenWrt-Geräten.
 
 ## Herunterladen und starten

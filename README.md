@@ -59,8 +59,11 @@ protocol.
 - **LLTD responders** on as many wired devices as possible – the more, the finer the result:
   - Windows: built in. The network profile must be *Private* and "Link-Layer Topology Discovery
     Responder" must be enabled in the adapter properties.
-  - Linux / OpenWrt: an LLTD responder daemon (e.g. `lld2d` or
-    [LLTDResponder](https://github.com/d3vi1/LLTDResponder)).
+  - Linux / OpenWrt: the [**lltd**](https://github.com/Schimmelreiter/lltd) responder. It has
+    packages for OpenWrt (via [openwrt-feed](https://github.com/Schimmelreiter/openwrt-feed)),
+    Debian, Raspberry Pi OS and OpenATV/Enigma2 receivers, and it also takes part in the topology
+    tests on bridges and DSA switch chips (OpenWrt routers and access points), where older
+    responders such as `lld2d` produce invalid rounds. Its README explains installation and options.
 - Optional: the Windows feature **OpenSSH Client** and key-based login to your OpenWrt devices.
 
 ## Download and start
