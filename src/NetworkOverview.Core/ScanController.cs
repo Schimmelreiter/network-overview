@@ -159,14 +159,14 @@ public sealed class ScanController
             return found;
         }) : null;
         var mdnsLog = new StepLog();
-        var mdnsTask = net && cfg.Mdns ? Start(() =>
+        List<DnsRecord> CollectMdns(StepLog l)
         {
-            var found = new List<MdnsHost>();
-            try { found = Mdns.Browse(IPAddress.Parse(ad.IPv4), 3000, mdnsLog.Add, cts.Token); } catch (Exception ex) { mdnsLog.Add("mDNS: " + ex.Message); }
-            foreach (var h in found)
-                mdnsLog.Add($"mDNS: {h.IPv4} {h.HostName} [{string.Join(", ", h.Services.Select(s => s.Type.Replace(".local", "")).Distinct())}] {h.Model()}");
-            return found;
-        }) : null;
+            try { return Mdns.Collect(IPAddress.Parse(ad.IPv4), 3000, l.Add, cts.Token); }
+            catch (Exception ex) { l.Add("mDNS: " + ex.Message); return new List<DnsRecord>(); }
+        }
+        static string MdnsLine(MdnsHost h) =>
+            $"mDNS: {h.IPv4} {h.HostName} ({string.Join(", ", h.HostStems())}) [{string.Join(", ", h.Services.Select(s => s.Type.Replace(".local", "")).Distinct())}] {h.Model()}";
+        var mdnsTask = net && cfg.Mdns ? Start(() => CollectMdns(mdnsLog)) : null;
         var ssdpLog = new StepLog();
         var ssdpTask = net && cfg.Ssdp ? Start(() =>
         {
@@ -197,8 +197,10 @@ public sealed class ScanController
         foreach (var d in easyTask?.Result ?? new List<NsdpDevice>())
             if (!nsdp.Any(x => MacUtil.Normalize(x.Mac) == MacUtil.Normalize(d.Mac))) nsdp.Add(d);
         easyLog.FlushTo(log);
-        var mdns = mdnsTask?.Result ?? new List<MdnsHost>();
+        var mdnsRecords = mdnsTask?.Result ?? new List<DnsRecord>();
+        var mdns = Mdns.Assemble(mdnsRecords);
         mdnsLog.FlushTo(log);
+        foreach (var h in mdns) Log(MdnsLine(h));
         var ssdp = ssdpTask?.Result ?? new List<SsdpDevice>();
         ssdpLog.FlushTo(log);
 
@@ -233,6 +235,15 @@ public sealed class ScanController
 
         // fingerprinting runs in parallel with the LLTD rounds
         var fingerprints = new Dictionary<string, FingerprintInfo>();
+        // Devices on Wi-Fi miss the multicast questions now and then: they are asked a second time, a while
+        // after the first pass and while the scan is busy with other things anyway.
+        var mdnsLog2 = new StepLog();
+        bool busy = cfg.Fingerprint || npcap && cfg.Topology;
+        Task<List<DnsRecord>>? mdnsTask2 = mdnsTask != null && busy && !cancel ? Start(() =>
+        {
+            if (cts.Token.WaitHandle.WaitOne(6000)) return new List<DnsRecord>();
+            return CollectMdns(mdnsLog2);
+        }) : null;
         Task? fpTask = null;
         if (cfg.Fingerprint && ad.IPv4.Length > 0 && !cancel)
         {
@@ -332,6 +343,21 @@ public sealed class ScanController
             if (f.SpotifyModel.Length > 0) info.Add("Spotify Connect " + f.SpotifyBrand + " " + f.SpotifyModel);
             if (f.Streams.Count > 0) info.Add("streams " + string.Join(" ", f.Streams));
             if (info.Count > 0) Log($"Fingerprint {f.IPv4}: {string.Join("; ", info)}");
+        }
+
+        if (mdnsTask2 != null)
+        {
+            if (cancel) cts.Cancel();
+            var more = mdnsTask2.Result;
+            mdnsLog2.FlushTo(log);
+            if (more.Count > 0)
+            {
+                var before = mdns.ToDictionary(h => h.IPv4, MdnsLine);
+                mdnsRecords.AddRange(more);
+                mdns = Mdns.Assemble(mdnsRecords);
+                foreach (var h in mdns)
+                    if (!before.TryGetValue(h.IPv4, out var old) || old != MdnsLine(h)) Log(MdnsLine(h) + " (second pass)");
+            }
         }
 
         P(L.T("StatusEvaluate"));

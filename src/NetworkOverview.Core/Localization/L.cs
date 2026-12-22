@@ -162,6 +162,7 @@ public static class L
         ["Src_Name"] = new[] { "Gerätename", "device name", "nombre del dispositivo", "nom de l’appareil" },
         ["Src_Dhcp"] = new[] { "DHCP-Herstellerkennung", "DHCP vendor class", "clase de proveedor DHCP", "classe fournisseur DHCP" },
         ["DhcpVendor"] = new[] { "DHCP-Kennung: {0}", "DHCP vendor class: {0}", "Clase de proveedor DHCP: {0}", "Classe fournisseur DHCP : {0}" },
+        ["Src_Similar"] = new[] { "Vergleich mit gleichartigen Geräten", "comparison with devices of the same kind", "comparación con dispositivos del mismo tipo", "comparaison avec des appareils du même type" },
         ["Src_Previous"] = new[] { "früheren Scan", "earlier scan", "escaneo anterior", "analyse précédente" },
         ["Src_Lltd"] = new[] { "LLTD-Responder", "LLTD responder", "respondedor LLTD", "répondeur LLTD" },
         ["Src_Default"] = new[] { "keine Merkmale", "no characteristics", "sin características", "aucune caractéristique" },

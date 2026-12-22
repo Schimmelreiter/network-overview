@@ -35,9 +35,15 @@ protocol.
 - **Device identification without names**: what devices announce (mDNS, SSDP/UPnP) and answer
   (a short list of telling TCP ports with their banners, web servers, login realms and TLS
   certificates, ONVIF/WS-Discovery, Magic Home, Tuya broadcasts, the model an Amazon Echo names
-  through its Spotify Connect service), then the vendor of the MAC address. User-given names (DHCP/DNS) are only used last to refine a generic result and can be
+  through its Spotify Connect service, the Matter announcement of a Fire TV), then the vendor of the
+  MAC address. User-given names (DHCP/DNS) are only used last to refine a generic result and can be
   switched off. The details show how each device was identified. Once identified, a device keeps
   its type when it is in standby or switched off later.
+- **Comparison among Echos**: an Echo that does not name its model (no Spotify Connect service)
+  takes it from the Echos of the same network that do, if it shares the stem of its mDNS host name
+  with them (`amazon-2` and `amazon-8` share `amazon`). Nothing is assumed about what the stems
+  mean: a stem that Echos of different models carry decides nothing, and the details name the
+  devices the model was taken from.
 - **DHCP vendor classes** from the OpenWrt router's log (option 60, e.g. `android-dhcp-14`,
   `MSFT 5.0`): Android devices are recognized even in standby. dnsmasq logs them only when DHCP
   logging is enabled on the router:
