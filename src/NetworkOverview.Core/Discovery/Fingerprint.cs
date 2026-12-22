@@ -62,6 +62,7 @@ public static class Fingerprint
         21, 22, 23, 80, 443, 502, 554, 1883, 2020, 4070, 5541, 5577, 6668, 8001, 8009, 8080, 8443, 8765, 8800, 9080, 55443,
     };
     static readonly HashSet<int> NoBanner = new() { 502, 1883, 2020, 5541, 5577, 6668, 55443 };
+    static readonly TimeSpan TuyaListenTime = TimeSpan.FromSeconds(6);
 
     public static Dictionary<string, FingerprintInfo> Run(IPAddress local, string broadcast, IEnumerable<string> ips,
         int timeoutMs, Action<string>? log = null, CancellationToken ct = default, ICollection<string>? magicHomeIps = null)
@@ -71,6 +72,7 @@ public static class Fingerprint
         FingerprintInfo Get(string ip) => result.GetOrAdd(ip, i => new FingerprintInfo { IPv4 = i });
         var targets = ips.Where(i => i.Length > 0 && i != local.ToString()).Distinct().ToList();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var started = System.Diagnostics.Stopwatch.StartNew();
 
         // passive / UDP parts run while the ports are probed
         var udp = new List<Task>
@@ -114,8 +116,9 @@ public static class Fingerprint
         foreach (var f in result.Values.Where(f => f.Server("motionEye")).ToList())
             Safe("motionEye", log, () => MotionEyeStreams(f, timeoutMs, cts.Token));
 
-        // Tuya devices announce themselves every ~5 s: listen at least 6 s in total
-        cts.CancelAfter(TimeSpan.FromSeconds(6));
+        // Tuya devices announce themselves every ~5 s: listen at least 6 s in total (the listeners run since the start)
+        var remaining = TuyaListenTime - started.Elapsed;
+        if (remaining > TimeSpan.Zero) cts.CancelAfter(remaining); else cts.Cancel();
         try { Task.WaitAll(udp.ToArray()); } catch (AggregateException) { }
         return new Dictionary<string, FingerprintInfo>(result);
     }
