@@ -803,7 +803,9 @@ namespace NetworkOverview.Core.Lltd
             for (int i = 0; i < 2; i++) { IO.Send(Fr.Discover(Fr.TOS_TOPO, me, xidTopo, gen, ackTopo)); Pump(100); }
 
             List<string> resp = new List<string>();
-            foreach (LltdHost h in hosts.Values)
+            // Verify receives frames: the Hello of a responder that appears only now (a computer that just woke up)
+            // adds to "hosts", so the loop runs over a copy. Such a late responder is not part of this session.
+            foreach (LltdHost h in new List<LltdHost>(hosts.Values))
             {
                 if (h.Mac == meStr) continue;
                 if (Verify(h.Mac)) { resp.Add(h.Mac); h.TopologyCapable = true; }

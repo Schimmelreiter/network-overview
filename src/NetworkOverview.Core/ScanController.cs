@@ -17,6 +17,8 @@ public sealed class ScanResult
     public string Status { get; init; } = "";
     public List<string> Warnings { get; init; } = new();
     public AdapterInfo Adapter { get; init; } = new();
+    /// <summary>The scan was cancelled, ran into the time limit or LLTD failed.</summary>
+    public bool Incomplete { get; init; }
 }
 
 /// <summary>Runs a complete scan on a background thread. Progress texts are already localized.</summary>
@@ -59,6 +61,20 @@ public sealed class ScanController
 
     void Log(string s) { lock (log) log.Add(DateTime.Now.ToString("HH:mm:ss") + " " + s); }
 
+    /// <summary>IPv4 addresses in the own subnet that the OpenWrt devices know (DHCP leases, ARP tables).
+    /// Windows lists only devices it has talked to, so these are contacted before the neighbor table is read.</summary>
+    public static List<string> RouterKnownAddresses(IEnumerable<OpenWrtInfo> owrt, AdapterInfo ad)
+    {
+        var ips = new HashSet<string>();
+        foreach (var o in owrt.Where(o => o.Ok))
+        {
+            foreach (var l in o.Leases.Values) ips.Add(l.IPv4);
+            foreach (var ip in o.Arp.Values) ips.Add(ip);
+        }
+        ips.RemoveWhere(i => i.Length == 0 || i == ad.IPv4 || !MacUtil.SameSubnet(i, ad.IPv4, ad.Prefix));
+        return ips.OrderBy(MacUtil.IpKey).ToList();
+    }
+
     public Task<ScanResult> RunAsync(AdapterInfo ad, AppConfig cfg, bool npcapAvailable, IProgress<(string Text, int Done, int Total)> progress)
         => Task.Run(() => Run(ad, cfg, npcapAvailable, progress));
 
@@ -97,6 +113,14 @@ public sealed class ScanController
             if (o.Ok && o.DhcpServer && !o.LogDhcp)
                 Log($"OpenWrt {t}: DHCP vendor classes are not logged (uci set dhcp.@dnsmasq[0].logdhcp=1; uci commit dhcp; /etc/init.d/dnsmasq restart)");
             owrt.Add(o);
+        }
+        // runs while the following discovery steps wait for answers
+        Task? contact = null;
+        var routerIps = RouterKnownAddresses(owrt, ad);
+        if (routerIps.Count > 0 && !cancel)
+        {
+            Log($"Contacting {routerIps.Count} addresses known to the router");
+            contact = Task.Run(() => { try { WindowsNet.PingAll(routerIps, 1500); } catch (Exception ex) { Log("Ping: " + ex.Message); } });
         }
 
         var nsdp = new List<NsdpDevice>();
@@ -139,6 +163,7 @@ public sealed class ScanController
         }
 
         P(L.T("StatusArp"));
+        contact?.Wait();
         var neighbors = WindowsNet.GetNeighbors(ad.Index);
         var wlan = ad.Wireless ? WindowsNet.GetWlanInfo(ad.Name) : null;
 
@@ -194,6 +219,7 @@ public sealed class ScanController
         var lltdHosts = new List<LltdHost>();
         var tree = new List<TNode>();
         string status = "";
+        bool lltdIncomplete = false;
         if (npcap && !cancel)
         {
             // talk to every device once so that all switches know its address
@@ -232,6 +258,7 @@ public sealed class ScanController
                 warnings.Add(L.T("WarnNonObservers", string.Join(", ", names)));
             }
             if (job.Partial) warnings.Add(L.T("Partial"));
+            lltdIncomplete = job.Partial || job.Error.Length > 0;
         }
         else if (!npcap) { status = L.T("NpcapMissingShort"); warnings.Add(L.T("NpcapMissingShort")); }
 
@@ -282,7 +309,11 @@ public sealed class ScanController
         Log(status);
         List<string> logCopy;
         lock (log) logCopy = new List<string>(log);
-        return new ScanResult { Model = model, Layout = layout, Log = logCopy, Status = status, Warnings = warnings, Adapter = ad };
+        return new ScanResult
+        {
+            Model = model, Layout = layout, Log = logCopy, Status = status, Warnings = warnings, Adapter = ad,
+            Incomplete = cancel || lltdIncomplete,
+        };
     }
 
     static AdapterInfo Refresh(AdapterInfo ad)

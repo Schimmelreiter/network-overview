@@ -55,6 +55,9 @@ public sealed class KnownDevices
         catch (Exception) { }
     }
 
+    /// <summary>Drops what is remembered about a device (a wrong type would otherwise stay); true if there was an entry.</summary>
+    public bool Forget(string mac) => Devices.Remove(mac);
+
     /// <summary>Applies remembered knowledge to a weak result and records strong results.</summary>
     public Classification Apply(string mac, Classification c, string model, out string knownModel)
     {

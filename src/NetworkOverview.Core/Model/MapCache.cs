@@ -15,6 +15,7 @@ public static class MapCache
     {
         public DateTime Time { get; set; }
         public string Status { get; set; } = "";
+        public bool Incomplete { get; set; }
         public List<Dictionary<string, JsonElement>> Nodes { get; set; } = new();
     }
 
@@ -25,11 +26,28 @@ public static class MapCache
     static IEnumerable<PropertyInfo> Props() => typeof(Node).GetProperties(BindingFlags.Public | BindingFlags.Instance)
         .Where(p => !Skip.Contains(p.Name) && p.GetCustomAttribute<JsonIgnoreAttribute>() == null && p.GetIndexParameters().Length == 0);
 
+    /// <summary>An incomplete result (cancelled, time limit, LLTD error) does not replace a complete map
+    /// that is younger than <see cref="KeepComplete"/>.</summary>
+    public static readonly TimeSpan KeepComplete = TimeSpan.FromDays(7);
+
+    public static bool ShouldReplace(ScanResult r, string? path = null)
+    {
+        if (!r.Incomplete) return true;
+        try
+        {
+            var file = path ?? DefaultPath;
+            if (!File.Exists(file)) return true;
+            var snap = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(file));
+            return snap == null || snap.Nodes.Count == 0 || snap.Incomplete || DateTime.Now - snap.Time > KeepComplete;
+        }
+        catch (Exception) { return true; }
+    }
+
     public static void Save(ScanResult r, string? path = null)
     {
         try
         {
-            var snap = new Snapshot { Time = DateTime.Now, Status = r.Status };
+            var snap = new Snapshot { Time = DateTime.Now, Status = r.Status, Incomplete = r.Incomplete };
             foreach (var n in r.Model.All)
             {
                 var d = new Dictionary<string, JsonElement>();

@@ -378,11 +378,22 @@ public static class Fingerprint
         using var s = UdpSocket(IPAddress.Any, port, true, IPAddress.Any);
         Receive(s, 60000, ct, (ep, d, n) =>
         {
-            var json = TuyaDecode(d, n);
-            var v = Regex.Match(json, "\"version\"\\s*:\\s*\"([^\"]+)\"");
+            var version = TuyaAnnouncement(d, n);
+            if (version.Length == 0) return;     // something else that uses this port
             var f = get(ep.Address.ToString());
-            lock (f) f.TuyaVersion = v.Success ? v.Groups[1].Value : "?";
+            lock (f) f.TuyaVersion = version;
         });
+    }
+
+    /// <summary>Protocol version of a Tuya UDP announcement ("?" if it cannot be read, "3.5" for the newer frame
+    /// format); "" if the datagram is no Tuya frame. Frames start with 000055AA (up to 3.4) or 00006699 (3.5).</summary>
+    public static string TuyaAnnouncement(byte[] d, int n)
+    {
+        if (n < 20 || d[0] != 0 || d[1] != 0) return "";
+        if (d[2] == 0x66 && d[3] == 0x99) return "3.5";
+        if (d[2] != 0x55 || d[3] != 0xAA) return "";
+        var v = Regex.Match(TuyaDecode(d, n), "\"version\"\\s*:\\s*\"([^\"]+)\"");
+        return v.Success ? v.Groups[1].Value : "?";
     }
 
     /// <summary>Decodes a Tuya UDP announcement (3.1 plain, 3.3 AES-ECB with the well-known key); "" if not possible.</summary>

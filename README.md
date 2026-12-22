@@ -43,10 +43,11 @@ protocol.
   logging is enabled on the router:
   `uci set dhcp.@dnsmasq[0].logdhcp=1; uci commit dhcp; /etc/init.d/dnsmasq restart`.
   A device appears after its next DHCP renewal; the scan log says when the router does not log them.
-- **Last map at start-up**: the previous map is shown immediately while a new scan runs.
+- **Last map at start-up**: the previous map is shown immediately while a new scan runs. A scan that was
+  cancelled or failed does not replace a complete map (unless that one is older than a week).
 - Light and dark mode following Windows, languages German, English, Spanish and French.
 - Tooltips and details, context menu (web interface, shares, video streams of motionEye servers,
-  Wake-on-LAN, copy addresses), zoom
+  Wake-on-LAN, copy addresses, forget a remembered device type), zoom
   (Ctrl + mouse wheel), export as PNG, scan log.
 
 ## Requirements
@@ -100,8 +101,10 @@ for *n* LLTD responders and *m* other devices. The progress is shown in the stat
 | Language | Windows default, German, English, Spanish or French. |
 
 Settings are stored in `%APPDATA%\NetworkOverview\config.json`, the last map in `lastmap.json` and
-the identified device types per MAC address in `devices.json` in the same folder. OpenWrt devices
-that do not answer a ping (switched off) are skipped without a warning.
+the identified device types per MAC address in `devices.json` in the same folder. A device whose
+type comes from an earlier scan says so in its details; if that type is wrong, "Forget remembered
+device type" in its context menu removes it. OpenWrt devices that do not answer a ping (switched
+off) are skipped without a warning.
 
 Problems found during a scan (no valid IPv4 address, OpenWrt devices unreachable, LLTD responders that
 cannot receive test frames, …) are shown in a bar above the map; details are in the scan log.
