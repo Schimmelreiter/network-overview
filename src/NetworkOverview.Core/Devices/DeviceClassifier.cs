@@ -43,17 +43,22 @@ public static class VendorDb
             lock (gate)
             {
                 if (table != null) return table;
-                var t = new Dictionary<int, string>(24000);
+                var t = new Dictionary<int, string>(42000);
                 using var s = typeof(VendorDb).Assembly.GetManifestResourceStream("NetworkOverview.Core.oui.txt.gz");
                 if (s != null)
                 {
                     using var gz = new GZipStream(s, CompressionMode.Decompress);
                     using var r = new StreamReader(gz);
+                    // half of the prefixes belong to vendors with several of them: keep each name once
+                    var names = new Dictionary<string, string>();
                     string? line;
                     while ((line = r.ReadLine()) != null)
                     {
                         int tab = line.IndexOf('\t');
-                        if (tab == 6) t[Convert.ToInt32(line[..6], 16)] = line[7..];
+                        if (tab != 6) continue;
+                        string name = line[7..];
+                        if (!names.TryGetValue(name, out var shared)) names[name] = shared = name;
+                        t[Convert.ToInt32(line[..6], 16)] = shared;
                     }
                 }
                 return table = t;
