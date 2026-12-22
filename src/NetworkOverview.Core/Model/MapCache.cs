@@ -43,22 +43,25 @@ public static class MapCache
         catch (Exception) { return true; }
     }
 
+    /// <summary>The stored properties of every node (everything but the layout).</summary>
+    internal static List<Dictionary<string, JsonElement>> NodeSnapshot(NetworkModel m, JsonSerializerOptions? options = null)
+    {
+        var props = Props().Where(p => p.CanWrite || p.PropertyType == typeof(List<string>)).ToList();
+        var nodes = new List<Dictionary<string, JsonElement>>();
+        foreach (var n in m.All)
+        {
+            var d = new Dictionary<string, JsonElement>();
+            foreach (var p in props) d[p.Name] = JsonSerializer.SerializeToElement(p.GetValue(n), p.PropertyType, options);
+            nodes.Add(d);
+        }
+        return nodes;
+    }
+
     public static void Save(ScanResult r, string? path = null)
     {
         try
         {
-            var snap = new Snapshot { Time = DateTime.Now, Status = r.Status, Incomplete = r.Incomplete };
-            foreach (var n in r.Model.All)
-            {
-                var d = new Dictionary<string, JsonElement>();
-                foreach (var p in Props())
-                {
-                    bool list = p.PropertyType == typeof(List<string>);
-                    if (!p.CanWrite && !list) continue;
-                    d[p.Name] = JsonSerializer.SerializeToElement(p.GetValue(n), p.PropertyType);
-                }
-                snap.Nodes.Add(d);
-            }
+            var snap = new Snapshot { Time = DateTime.Now, Status = r.Status, Incomplete = r.Incomplete, Nodes = NodeSnapshot(r.Model) };
             var file = path ?? DefaultPath;
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             File.WriteAllText(file, JsonSerializer.Serialize(snap));

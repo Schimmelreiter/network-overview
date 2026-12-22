@@ -30,6 +30,9 @@ public sealed class ScanController
     readonly CancellationTokenSource cts = new();
     readonly KnownDevices known = KnownDevices.Load();
 
+    /// <summary>Store the device types found (devices.json). Switched off for test runs.</summary>
+    public bool RememberDevices { get; init; } = true;
+
     public void Cancel()
     {
         cancel = true;
@@ -314,6 +317,7 @@ public sealed class ScanController
             if (f.Certs.Count > 0) info.Add("cert " + string.Join(" / ", f.Certs));
             if (f.Onvif) info.Add("ONVIF");
             if (f.TuyaVersion.Length > 0) info.Add("Tuya " + f.TuyaVersion);
+            if (f.SpotifyModel.Length > 0) info.Add("Spotify Connect " + f.SpotifyBrand + " " + f.SpotifyModel);
             if (f.Streams.Count > 0) info.Add("streams " + string.Join(" ", f.Streams));
             if (info.Count > 0) Log($"Fingerprint {f.IPv4}: {string.Join("; ", info)}");
         }
@@ -328,7 +332,7 @@ public sealed class ScanController
             Fingerprints = fingerprints, Known = known, UseNames = cfg.UseNames,
         };
         var model = ModelBuilder.Build(data);
-        known.Save();
+        if (RememberDevices) known.Save();
         var layout = TreeLayout.Run(model);
 
         int cntL = model.All.Count(n => n.Lltd);

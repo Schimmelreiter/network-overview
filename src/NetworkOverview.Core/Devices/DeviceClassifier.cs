@@ -173,6 +173,15 @@ public static class DeviceClassifier
         if (fp != null)
         {
             if (fp.Realm("OpenWebif")) return R(DeviceType.Receiver, "Src_Fingerprint", "OpenWebif");
+            // Amazon devices name their model through Spotify Connect; Dot, Echo, Studio ... share the speaker symbol
+            if (fp.SpotifyModel.Length > 0 && Has(fp.SpotifyBrand, @"^Amazon"))
+            {
+                string echoModel = fp.SpotifyModel.Replace('_', ' ');
+                if (Has(echoModel, @"fire")) return R(DeviceType.FireTv, "Src_Fingerprint", echoModel);
+                if (Has(echoModel, @"show")) return R(DeviceType.EchoShow, "Src_Fingerprint", echoModel);
+                if (Has(echoModel, @"spot")) return R(DeviceType.EchoSpot, "Src_Fingerprint", echoModel);
+                return R(DeviceType.EchoDot, "Src_Fingerprint", echoModel);
+            }
             if (fp.Onvif) return R(DeviceType.Camera, "Src_Fingerprint", "ONVIF");
             if (fp.Cert(@"O=TPRI\b") && (fp.Has(554) || fp.Has(2020))) return R(DeviceType.Camera, "Src_Fingerprint", "Tapo");
             if (fp.Server("^ems-esp") || fp.Banner("EMS-ESP")) return R(DeviceType.HeatingController, "Src_Fingerprint", "EMS-ESP");
@@ -191,9 +200,10 @@ public static class DeviceClassifier
             if (fireTv) return R(DeviceType.FireTv, "Src_Fingerprint", "Fire TV");
             if (echo)
             {
-                // which Echo is not visible on the network: only the name can tell
+                // without an answer from its Spotify Connect service only the name can tell which Echo it is
+                // ("spot" must not match the mDNS service name "SpotifyConnect")
                 if (Has(names, @"show")) return R(DeviceType.EchoShow, "Src_Name", "Echo");
-                if (Has(names, @"spot")) return R(DeviceType.EchoSpot, "Src_Name", "Echo");
+                if (Has(names, @"spot(?!ify)")) return R(DeviceType.EchoSpot, "Src_Name", "Echo");
                 return R(DeviceType.EchoDot, echoLike ? "Src_Mdns" : "Src_Fingerprint", "Echo");
             }
             // Echo devices have no Ethernet port: an Amazon device on a cable is a Fire TV with LAN adapter
@@ -261,7 +271,7 @@ public static class DeviceClassifier
             return DeviceType.AirConditioner;
         if (current is DeviceType.Iot) return null;   // IoT is only refined to the more specific IoT kinds above
         if (Has(names, @"\b(echo|alexa)\b|\becho[-_ ]"))
-            return Has(names, "show") ? DeviceType.EchoShow : Has(names, "spot") ? DeviceType.EchoSpot : DeviceType.EchoDot;
+            return Has(names, "show") ? DeviceType.EchoShow : Has(names, "spot(?!ify)") ? DeviceType.EchoSpot : DeviceType.EchoDot;
         if (Has(names, @"fire[-_ ]?tv|\baft[a-z]")) return DeviceType.FireTv;
         // Echo devices have no Ethernet port: an "Amazon" device on a cable is a Fire TV with LAN adapter
         if (Has(names, @"\bamazon")) return wireless == false ? DeviceType.FireTv : DeviceType.AmazonDevice;

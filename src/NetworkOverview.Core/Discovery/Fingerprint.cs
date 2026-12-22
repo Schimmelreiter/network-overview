@@ -23,6 +23,9 @@ public sealed class FingerprintInfo
     public string OnvifModel { get; set; } = "";
     public string MagicHomeModel { get; set; } = "";
     public string TuyaVersion { get; set; } = "";
+    /// <summary>Brand and model as told by the device's Spotify Connect service, e.g. "Amazon" / "Echo_Spot".</summary>
+    public string SpotifyBrand { get; set; } = "";
+    public string SpotifyModel { get; set; } = "";
     public List<string> Streams { get; } = new();      // MJPEG stream URLs (motionEye)
 
     public bool Has(int port) => Open.ContainsKey(port);
@@ -40,6 +43,7 @@ public sealed class FingerprintInfo
     public string Model()
     {
         if (MagicHomeModel.Length > 0) return "Magic Home " + MagicHomeModel;
+        if (SpotifyModel.Length > 0) return (SpotifyBrand + " " + SpotifyModel.Replace('_', ' ')).Trim();
         if (Onvif && (OnvifManufacturer.Length > 0 || OnvifModel.Length > 0)) return (OnvifManufacturer + " " + OnvifModel).Trim();
         var ems = Banners.Select(b => Regex.Match(b, @"EMS-ESP version (\S+)")).FirstOrDefault(m => m.Success);
         if (ems != null) return "EMS-ESP " + ems.Groups[1].Value;
@@ -104,6 +108,14 @@ public static class Fingerprint
         {
             await bsem.WaitAsync();
             try { await Describe(j.f, j.p, cts.Token); } catch (Exception) { }
+            finally { bsem.Release(); }
+        })).ToArray());
+
+        // Amazon Echo: the Spotify Connect service on port 4070 names the model (Echo Dot, Echo Spot, Echo Show ...)
+        Task.WaitAll(result.Values.Where(f => f.Has(SpotifyPort)).Select(f => Task.Run(async () =>
+        {
+            await bsem.WaitAsync();
+            try { await SpotifyInfo(f, cts.Token); } catch (Exception) { }
             finally { bsem.Release(); }
         })).ToArray());
 
@@ -255,6 +267,30 @@ public static class Fingerprint
         if (r.Head.StartsWith("HTTP/", StringComparison.Ordinal) || r.Head.StartsWith("RTSP/", StringComparison.Ordinal)) { Take(f, port, r, "http"); return; }
         var s = await Get(f.IPv4, port, "/", true, 2500, ct);
         if (s.Head.StartsWith("HTTP/", StringComparison.Ordinal) || s.Cert.Length > 0) Take(f, port, s, "https");
+    }
+
+    const int SpotifyPort = 4070;
+
+    static async Task SpotifyInfo(FingerprintInfo f, CancellationToken ct)
+    {
+        var r = await Get(f.IPv4, SpotifyPort, "/spotifyConnect?action=getInfo", false, 2000, ct);
+        var (brand, model) = ParseSpotifyInfo(r.Body);
+        if (model.Length == 0) return;
+        lock (f) { f.SpotifyBrand = brand; f.SpotifyModel = model; }
+    }
+
+    /// <summary>Brand and model from the answer to a Spotify Connect "getInfo" request; empty if it is none.</summary>
+    public static (string Brand, string Model) ParseSpotifyInfo(string json)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return ("", "");
+            string S(string name) => doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String
+                ? Printable(v.GetString() ?? "", 60) : "";
+            return (S("brandDisplayName"), S("modelDisplayName"));
+        }
+        catch (System.Text.Json.JsonException) { return ("", ""); }
     }
 
     static void MotionEyeStreams(FingerprintInfo f, int timeoutMs, CancellationToken ct)
