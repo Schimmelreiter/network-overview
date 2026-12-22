@@ -35,8 +35,8 @@ ermittelt die Switch-Struktur mit demselben Verfahren wie Windows 7: dem Protoko
   Lampen, IoT-Geräte.
 - **Gerätebestimmung ohne Namen**: über das, was Geräte ankündigen (mDNS, SSDP/UPnP) und
   beantworten (eine kurze Liste aussagekräftiger TCP-Ports mit Banner, Webserver, Anmelde-Realm und
-  TLS-Zertifikat, ONVIF/WS-Discovery, Magic Home, Tuya-Broadcasts), danach über den Hersteller der
-  MAC-Adresse. Vom Benutzer vergebene Namen (DHCP/DNS) verfeinern nur noch zuletzt ein allgemeines
+  TLS-Zertifikat, ONVIF/WS-Discovery, Magic Home, Tuya-Broadcasts, das Modell, das ein Amazon Echo
+  über seinen Spotify-Connect-Dienst nennt), danach über den Hersteller der MAC-Adresse. Vom Benutzer vergebene Namen (DHCP/DNS) verfeinern nur noch zuletzt ein allgemeines
   Ergebnis und lassen sich abschalten. Die Details zeigen, woran ein Gerät erkannt wurde. Einmal
   erkannt, behält ein Gerät seinen Typ, auch wenn es später im Standby oder ausgeschaltet ist.
 - **DHCP-Herstellerkennungen** aus dem Protokoll des OpenWrt-Routers (Option 60, z. B.
@@ -100,7 +100,7 @@ dauert wenige Sekunden bis mehrere Minuten – grob *n²/2 + n·m* Tests zu je e
 | mDNS/Zeroconf-Dienste abfragen | Multicast-Abfrage auf UDP 5353. |
 | UPnP-Geräte per SSDP abfragen | Multicast-Abfrage auf UDP 1900, danach die Gerätebeschreibungen per HTTP. |
 | Geräte genauer bestimmen | Prüft je Gerät etwa 20 TCP-Ports (je Gerät nur eine Verbindung gleichzeitig) und hört auf ONVIF, Magic Home und Tuya; dauert wenige Sekunden und läuft parallel zu den Topologietests. |
-| Gerätenamen verwenden | DHCP-/DNS-Namen dürfen ein allgemeines Ergebnis verfeinern (z. B. Echo Show statt Echo Dot, Smartphones). Kameras werden nie über den Namen erkannt. |
+| Gerätenamen verwenden | DHCP-/DNS-Namen dürfen ein allgemeines Ergebnis verfeinern (z. B. Smartphones, oder welches Echo es ist, wenn das Gerät es nicht selbst nennt). Kameras werden nie über den Namen erkannt. |
 | Ganzes Subnetz anpingen | Füllt vor dem Scan die ARP-Tabelle (Subnetze bis /22). |
 | Letzte Karte beim Start anzeigen | Zeigt das vorige Ergebnis sofort, während neu gescannt wird. |
 | Höchstdauer | Zeitlimit für die Topologietests. |
@@ -137,6 +137,22 @@ Host 192.168.1.1 192.168.1.2
 
 Auf OpenWrt (Dropbear) gehört der öffentliche Schlüssel nach `/etc/dropbear/authorized_keys`.
 Testen mit `ssh -o BatchMode=yes root@192.168.1.1 echo ok`.
+
+## Befehlszeile
+
+Ein Scan lässt sich ohne Fenster ausführen, für Skripte und Tests:
+
+```
+NetworkOverview.exe --scan ergebnis.json [--adapter "Ethernet"] [--no-topology] [--no-fingerprint] [--max-minutes 5] [--no-remember]
+```
+
+Er verwendet die gespeicherten Einstellungen und schreibt eine JSON-Datei: Programmversion, Dauer,
+Adapter, Status, Warnungen, jeden Knoten der Karte (mit `Parent`, Gerätetyp, Erkennungsweg,
+Adressen) und das Scan-Protokoll. Die Texte sind englisch. `--no-remember` lässt `devices.json`
+unverändert. Der Rückgabewert ist 0, wenn das Ergebnis geschrieben wurde, 1 bei einem Fehler (die
+Datei enthält dann `Error`) und 2 bei falschen Argumenten. Das Programm hat keine Konsole: Mit
+`start /wait` (cmd) oder `Start-Process -Wait` (PowerShell) wartet man auf das Ergebnis. Die beim
+Start angezeigte letzte Karte wird nicht verändert.
 
 ## So wird die Topologie ermittelt
 

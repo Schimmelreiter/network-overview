@@ -40,6 +40,8 @@ public sealed class MdnsHost
         {
             if (s.Type.StartsWith("_googlecast", StringComparison.OrdinalIgnoreCase)) continue;
             var label = Mdns.FirstLabel(s.Instance);
+            // not device names: "SpotifyConnect #19" (Amazon Echo), Matter node IDs and UUIDs used as instance names
+            if (label.StartsWith("SpotifyConnect", StringComparison.OrdinalIgnoreCase) || IdLabel.IsMatch(label)) continue;
             if (!string.IsNullOrWhiteSpace(label)) return label;
         }
         if (!string.IsNullOrWhiteSpace(HostName)) return Mdns.FirstLabel(HostName);
@@ -69,6 +71,9 @@ public sealed class MdnsHost
     }
 
     static readonly HashSet<string> IgnoredModels = new(StringComparer.OrdinalIgnoreCase) { "MacSamba", "Xserve", "RackMac" };
+    static readonly System.Text.RegularExpressions.Regex IdLabel = new(
+        @"^([0-9A-F]{16}-[0-9A-F]{16}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 }
 
 public sealed record DnsRecord(string Name, ushort Type, string Data, int Port, IReadOnlyList<string> Txt, string Source);

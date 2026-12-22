@@ -525,6 +525,24 @@ static class MiscTests
         Assert.Equal(DeviceType.EchoSpot, K("18:0b:1b:53:15:2d", "Echo-Spot-Kueche", echo).Type, "Echo Spot by name");
         Assert.Equal(DeviceType.EchoDot, K("18:0b:1b:53:15:2d", "Echo-Spot-Kueche", echo, useNames: false).Type, "Echo without names");
         Assert.Equal(DeviceType.FireTv, K("a4:02:b7:29:e2:5b", "", F(8009, 9080, 55443)).Type, "Amazon with Netflix/Cast ports");
+        // Echo: the model told by the Spotify Connect service counts, whatever the name says
+        var spot = F(4070, 5541, 55443); spot.SpotifyBrand = "Amazon"; spot.SpotifyModel = "Echo_Spot";
+        c = K("18:0b:1b:53:15:2d", "Echo-Schlafzimmer", spot);
+        Assert.Equal(DeviceType.EchoSpot, c.Type, "Echo Spot by Spotify Connect"); Assert.Equal("Src_Fingerprint", c.Source, "Echo Spot source");
+        Assert.Equal("Amazon Echo Spot", spot.Model(), "Echo model text");
+        var dot = F(4070, 5541, 55443); dot.SpotifyBrand = "Amazon"; dot.SpotifyModel = "Echo_Dot";
+        Assert.Equal(DeviceType.EchoDot, K("18:0b:1b:53:15:2d", "Echo-Spot-Kueche", dot).Type, "Echo Dot by Spotify Connect, misleading name");
+        var show = F(4070, 5541, 55443); show.SpotifyBrand = "Amazon"; show.SpotifyModel = "Echo_Show_8";
+        Assert.Equal(DeviceType.EchoShow, K("18:0b:1b:53:15:2d", "", show).Type, "Echo Show by Spotify Connect");
+        // Echo devices announce a service instance "SpotifyConnect #19": neither a name nor an Echo Spot
+        var sc = new MdnsHost { IPv4 = "192.168.1.9", HostName = "none-22.local" };
+        sc.Services.Add(new MdnsService { Type = "_spotify-connect._tcp.local", Instance = "SpotifyConnect #19._spotify-connect._tcp.local" });
+        sc.Services.Add(new MdnsService { Type = "_matter._tcp.local", Instance = "0123456789ABCDEF-0000000000000001._matter._tcp.local" });
+        Assert.Equal("none-22", sc.FriendlyName() ?? "", "service names and Matter IDs are no device names");
+        var byMdns = DeviceClassifier.Classify(new DeviceEvidence { Mac = "18:0b:1b:53:15:2d", Vendor = VendorDb.Lookup("18:0b:1b:53:15:2d"), Name = "Echo-Dot-Office", Mdns = sc, Fingerprint = echo, Wireless = true });
+        Assert.Equal(DeviceType.EchoDot, byMdns.Type, "Echo Dot with Spotify Connect service is no Echo Spot");
+        Assert.Equal(("Amazon", "Echo_Spot"), Fingerprint.ParseSpotifyInfo("{\"status\": 101, \"brandDisplayName\": \"Amazon\", \"modelDisplayName\": \"Echo_Spot\", \"aliases\": []}"), "Spotify Connect info");
+        Assert.Equal(("", ""), Fingerprint.ParseSpotifyInfo("Error 404: Not Found"), "no Spotify Connect info");
         // names off: a Samsung phone stays a computer, names on: phone
         Assert.Equal(DeviceType.Computer, K("8c:b8:4a:22:58:ca", "Galaxy-Note10-von-Jan", null, null, false).Type, "names off");
         c = K("8c:b8:4a:22:58:ca", "Galaxy-Note10-von-Jan");
@@ -567,6 +585,7 @@ static class MiscTests
         var web = Serve(8080, "HTTP/1.0 401 Unauthorized\r\nServer: TwistedWeb/25.5.0\r\nWWW-Authenticate: Basic realm=\"OpenWebif\"\r\n\r\n<html><title>401 - Unauthorized</title></html>");
         var me = Serve(8765, "HTTP/1.1 200 OK\r\nServer: motionEye/0.42\r\nContent-Type: text/html\r\n\r\n<title>cams</title>");
         var stream = Serve(9081, "HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=BoundaryString\r\n\r\n--BoundaryString\r\n");
+        var spotify = Serve(4070, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\": 101, \"brandDisplayName\": \"Amazon\", \"modelDisplayName\": \"Echo_Spot\"}");
         try
         {
             var r = Fingerprint.Run(System.Net.IPAddress.Parse("127.0.0.2"), "127.255.255.255", new[] { "127.0.0.1" }, 400);
@@ -575,9 +594,10 @@ static class MiscTests
             Assert.True(f.Realm("OpenWebif"), "realm: " + string.Join("/", f.Realms));
             Assert.True(f.Server("motionEye"), "server: " + string.Join("/", f.Servers));
             Assert.Equal("http://127.0.0.1:9081/", string.Join(" ", f.Streams), "motionEye stream");
+            Assert.Equal("Amazon/Echo_Spot", f.SpotifyBrand + "/" + f.SpotifyModel, "Spotify Connect model");
             Assert.Equal(DeviceType.Receiver, DeviceClassifier.Classify(new DeviceEvidence { Fingerprint = f }).Type, "classified via OpenWebif");
         }
-        finally { web.Stop(); me.Stop(); stream.Stop(); }
+        finally { web.Stop(); me.Stop(); stream.Stop(); spotify.Stop(); }
 
         // Tuya 3.3 announcement, AES-ECB with the public UDP key
         var key = System.Security.Cryptography.MD5.HashData(Encoding.ASCII.GetBytes("yGAdlopoPVldABfn"));
@@ -698,6 +718,19 @@ static class MiscTests
         Assert.Equal("gw", c2.Parent ?? "", "parent restored");
         Assert.Equal("http://192.168.75.12:9081/", c2.Streams.FirstOrDefault() ?? "", "streams restored");
         Assert.True(r.Layout.Width > 0, "layout computed");
+        // command line export: readable names instead of numbers, the tree through "Parent"
+        using (var doc = System.Text.Json.JsonDocument.Parse(CommandLine.ToJson(new ScanResult { Model = m, Status = "ok", Log = new() { "line" } }, 1.52, true)))
+        {
+            var root = doc.RootElement;
+            Assert.Equal("ok", root.GetProperty("Status").GetString() ?? "", "export status");
+            Assert.Equal(1.5, root.GetProperty("Seconds").GetDouble(), "export duration");
+            var camNode = root.GetProperty("Nodes").EnumerateArray().First(x => x.GetProperty("Key").GetString() == "cam");
+            Assert.Equal("Camera", camNode.GetProperty("DeviceType").GetString() ?? "", "export device type");
+            Assert.Equal("Device", camNode.GetProperty("Kind").GetString() ?? "", "export kind");
+            Assert.Equal("gw", camNode.GetProperty("Parent").GetString() ?? "", "export parent");
+            Assert.Equal(1, root.GetProperty("Log").GetArrayLength(), "export log");
+        }
+        Assert.Equal(2, CommandLine.Scan(new[] { "--scan" }), "scan without a file name");
         // a cancelled or failed scan does not replace a complete map, a complete one always does
         var incomplete = new ScanResult { Model = m, Status = "cancelled", Incomplete = true };
         Assert.True(!MapCache.ShouldReplace(incomplete, mp), "incomplete result keeps the complete map");

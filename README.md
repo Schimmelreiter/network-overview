@@ -34,8 +34,8 @@ protocol.
   and displays, Chromecast, phones, tablets, printers, TVs, NAS, TV receivers (set-top boxes such as Vu+, GigaBlue, Dreambox), heating controllers, air conditioners, IP cameras, lamps, IoT devices.
 - **Device identification without names**: what devices announce (mDNS, SSDP/UPnP) and answer
   (a short list of telling TCP ports with their banners, web servers, login realms and TLS
-  certificates, ONVIF/WS-Discovery, Magic Home, Tuya broadcasts), then the vendor of the MAC
-  address. User-given names (DHCP/DNS) are only used last to refine a generic result and can be
+  certificates, ONVIF/WS-Discovery, Magic Home, Tuya broadcasts, the model an Amazon Echo names
+  through its Spotify Connect service), then the vendor of the MAC address. User-given names (DHCP/DNS) are only used last to refine a generic result and can be
   switched off. The details show how each device was identified. Once identified, a device keeps
   its type when it is in standby or switched off later.
 - **DHCP vendor classes** from the OpenWrt router's log (option 60, e.g. `android-dhcp-14`,
@@ -94,7 +94,7 @@ for *n* LLTD responders and *m* other devices. The progress is shown in the stat
 | Query mDNS/Zeroconf services | Multicast query on UDP 5353. |
 | Query UPnP devices via SSDP | Multicast query on UDP 1900, then the device descriptions via HTTP. |
 | Identify devices more precisely | Tests about 20 TCP ports per device (one connection per device at a time) and listens for ONVIF, Magic Home and Tuya; takes a few seconds and runs in parallel with the topology tests. |
-| Use device names | Lets DHCP/DNS names refine a generic result (e.g. Echo Show vs. Echo Dot, phones). Cameras are never identified by name. |
+| Use device names | Lets DHCP/DNS names refine a generic result (e.g. phones, or which Echo it is when the device does not tell). Cameras are never identified by name. |
 | Ping the whole subnet | Fills the ARP table before scanning (subnets up to /22). |
 | Show the last map at start-up | Shows the previous result immediately while scanning again. |
 | Maximum duration | Time limit for the topology tests. |
@@ -130,6 +130,21 @@ Host 192.168.1.1 192.168.1.2
 
 On OpenWrt (Dropbear) the public key belongs in `/etc/dropbear/authorized_keys`. Test with
 `ssh -o BatchMode=yes root@192.168.1.1 echo ok`.
+
+## Command line
+
+A scan can run without the window, for scripts and tests:
+
+```
+NetworkOverview.exe --scan result.json [--adapter "Ethernet"] [--no-topology] [--no-fingerprint] [--max-minutes 5] [--no-remember]
+```
+
+It uses the saved settings and writes one JSON file: program version, duration, adapter, status,
+warnings, every node of the map (with `Parent`, device type, how it was identified, addresses) and the
+scan log. Texts are English. `--no-remember` leaves `devices.json` untouched. The exit code is 0 when
+the result was written, 1 on an error (the file then contains `Error`) and 2 for wrong arguments.
+The program has no console: start it with `start /wait` (cmd) or `Start-Process -Wait` (PowerShell)
+to wait for the result. The last map shown at start-up is not changed.
 
 ## How the topology is determined
 

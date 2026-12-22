@@ -105,6 +105,10 @@ logread 2>/dev/null | grep -E 'dnsmasq-dhcp.*( vendor class: | DHCP(DISCOVER|REQ
             };
             foreach (var a in new[] { "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", target, "sh", "-s" })
                 psi.ArgumentList.Add(a);
+            // Started from an SSH session (Windows' sshd), the program inherits a variable that describes sshd's own
+            // file descriptors. With redirected input and output it makes ssh.exe hang right after starting.
+            foreach (var name in psi.Environment.Keys.Where(k => k.EndsWith("_POSIX_FD_STATE", StringComparison.OrdinalIgnoreCase)).ToList())
+                psi.Environment.Remove(name);
             using var p = Process.Start(psi)!;
             p.StandardInput.Write(Script.Replace("\r", ""));
             p.StandardInput.Close();

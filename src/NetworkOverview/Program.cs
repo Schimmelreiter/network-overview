@@ -13,6 +13,11 @@ internal static class Program
             Demo.Render(args[1], args[2]);
             return;
         }
+        if (args.Length >= 1 && args[0] == CommandLine.ScanOption)
+        {
+            Environment.ExitCode = CommandLine.Scan(args);
+            return;
+        }
         ApplicationConfiguration.Initialize();
 #pragma warning disable WFO5001 // dark mode API is marked experimental in WinForms
         Application.SetColorMode(SystemColorMode.System);
