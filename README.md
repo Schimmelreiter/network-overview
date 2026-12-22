@@ -165,6 +165,10 @@ repetitions and confirmation rounds make the result robust against lost frames.
 Some managed switches (e.g. Netgear Plus) flood frames addressed to their own management address
 to all ports. Their position is therefore checked separately: a responder sends a probe to the
 management address, and the responders that receive it are the ones attached directly to that switch.
+Other switches flood such a probe as well while they do not know the address, because a management
+address hardly ever sends anything, but only on the sender's side. The probe is therefore sent a
+second time from a station the first one did not reach (the mapper itself, if possible), and only
+what received both counts.
 Responders that cannot record probes (e.g. behind an internal switch of a set-top box) can still
 act as *c*: with a wired mapper or wired observer as root, every probe that does not arrive at the
 root went to *c*. Such "inferred" rounds are repeated with fresh test addresses and only accepted

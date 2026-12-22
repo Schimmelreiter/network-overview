@@ -272,6 +272,18 @@ public sealed class ScanController
             job.WirelessMacs.AddRange(wireless);
             job.SwitchMacs.AddRange(nsdp.Select(x => MacUtil.Normalize(x.Mac)));
             job.SwitchMacs.AddRange(extra.Where(x => Devices.VendorDb.Lookup(x).StartsWith("Netgear", StringComparison.OrdinalIgnoreCase)));
+            // A switch answers a ping or a discovery request by unicast: that renews its management address in the
+            // switches between it and this computer, which its flood test relies on.
+            var refreshed = new System.Diagnostics.Stopwatch();
+            job.RefreshSwitch = mac =>
+            {
+                string ip = neighbors.FirstOrDefault(n => MacUtil.Normalize(n.Mac) == MacUtil.Normalize(mac))?.IPv4 ?? "";
+                if (ip.Length > 0) WindowsNet.PingAll(new[] { ip }, 300);
+                if (refreshed.IsRunning && refreshed.Elapsed.TotalSeconds < 20) return;
+                refreshed.Restart();
+                if (cfg.Nsdp) try { Nsdp.Discover(ad.IPv4, ad.Mac, 400); } catch (Exception) { }
+                if (cfg.EasySmart) try { EasySmart.Discover(ad.IPv4, ad.Mac, bcast, 400); } catch (Exception) { }
+            };
             Log($"LLTD: {job.ExtraMacs.Count} extra devices, {job.WirelessMacs.Count} known Wi-Fi clients");
             if (cancel) job.Cancel = true;
             job.Start();

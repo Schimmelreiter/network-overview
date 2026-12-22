@@ -20,6 +20,8 @@ var tests = new List<(string Name, Action Body)>
     ("Topology: responder behind an internal switch is not used as observer", TopologyTests.EmbeddedSwitchResponder),
     ("Topology: observer that drops probes from other responders is demoted", TopologyTests.PartlyDeafResponder),
     ("Topology: switch that floods frames to its management address", TopologyTests.FloodingManagement),
+    ("Topology: silent management address is no flooding switch", TopologyTests.SilentManagement),
+    ("Topology: unmanaged switch below a flooding switch", TopologyTests.FloodingWithSwitchBelow),
     ("Topology: inferred rounds, embedded switch (living room)", () => TopologyTests.InferredRounds(0.0, true, 11)),
     ("Topology: inferred rounds, deaf responder (living room)", () => TopologyTests.InferredRounds(0.0, false, 12)),
     ("Topology: inferred rounds with 3% loss per hop", () => TopologyTests.InferredRounds(0.03, true, 13)),
@@ -112,6 +114,22 @@ sealed class TestNet
     }
 
     void Add(string name, string mac, bool resp, SimNode sw, bool wl = false) => H[name] = Net.Host(name, mac, resp, sw, wl);
+
+    /// <summary>Names of further management addresses of switches (added with <see cref="AddHost"/>).</summary>
+    public List<string> ExtraSwitches = new();
+
+    /// <summary>Adds a device to the finished network. It talks once, so that the switches know it; a silent one
+    /// (the management address of a switch) is known to its own switch only.</summary>
+    public SimNode AddHost(string name, string mac, bool resp, SimNode sw, bool silent = false)
+    {
+        Add(name, mac, resp, sw);
+        double l = Net.Loss; Net.Loss = 0;
+        Net.Send(H[name], Fr.Build(0, Fr.F_TRAIN, Fr.Bcast, Fr.Mac(mac), Fr.Bcast, Fr.Mac(mac), 0, 0));
+        Net.Loss = l;
+        H["M"].Inbox.Clear();
+        if (silent) foreach (var n in Net.Nodes) if (n.IsSwitch && n != sw) n.Fdb.Remove(mac);
+        return H[name];
+    }
     public string Mac(string name) => H[name].Mac;
 
     public MapperJob Map(bool wired)
@@ -120,6 +138,7 @@ sealed class TestNet
         foreach (var x in new[] { "GW", "u3", "N1mgmt", "N2mgmt", "APcpu", "x1", "x2" }) if (H.ContainsKey(x)) job.ExtraMacs.Add(Mac(x));
         job.WirelessMacs.Add(Mac("w1")); job.WirelessMacs.Add(Mac("w2"));
         job.SwitchMacs.Add(Mac("N1mgmt")); job.SwitchMacs.Add(Mac("N2mgmt"));
+        foreach (var x in ExtraSwitches) { job.ExtraMacs.Add(Mac(x)); job.SwitchMacs.Add(Mac(x)); }
         job.Run();
         return job;
     }
@@ -265,6 +284,40 @@ static partial class TopologyTests
             && f1.Contains(t.Mac("n1a")) && f1.Contains(t.Mac("n1b")), "N1 flood hosts");
         string expected = "{apl1,w1}\n  APcpu\n  apl1\n  w1\n{n1a,n1b,r1}\n  {n1a,n1b}\n    N1mgmt\n    n1a\n    n1b\n  GW\n  r1\n{n2a}\n  N2mgmt\n  n2a\nM\nu1\nu2\nu3\n";
         Assert.Equal(expected, t.Describe(job.Tree), "tree with flooding switches");
+    }
+
+    // A managed switch that keeps frames to its own address to itself, and that the other switches do not know
+    // because it hardly ever sends (GS308E in the author's network, the switch the mapper is attached to): they
+    // flood the test probe, which reaches every responder on the sender's side. That is no flooding switch.
+    public static void SilentManagement()
+    {
+        var t = new TestNet(0.0, true, 6);
+        t.AddHost("Umgmt", "02:00:00:00:00:2f", false, t.U, silent: true);
+        t.ExtraSwitches.Add("Umgmt");
+        var job = t.Map(true);
+        Assert.True(job.Error.Length == 0, "mapper error: " + job.Error);
+        Assert.True(!job.FloodHosts.ContainsKey(t.Mac("Umgmt")), "no flood hosts for a switch that does not flood: "
+            + (job.FloodHosts.TryGetValue(t.Mac("Umgmt"), out var f) ? string.Join(",", f) : ""));
+        string expected = "{apl1,w1}\n  APcpu\n  apl1\n  w1\n{n1a,n1b,r1}\n  {n1a,n1b}\n    N1mgmt\n    n1a\n    n1b\n  GW\n  r1\n{n2a}\n  N2mgmt\n  n2a\nM\nUmgmt\nu1\nu2\nu3\n";
+        Assert.Equal(expected, t.Describe(job.Tree), "tree with a silent management address");
+    }
+
+    // An unmanaged switch below a flooding one does not know the management address either and passes the
+    // flooded probe on to its own hosts: the management address still belongs to the flooding switch.
+    public static void FloodingWithSwitchBelow()
+    {
+        var t = new TestNet(0.0, true, 6);
+        t.N1.FloodMac = t.Mac("N1mgmt");
+        var v = t.Net.Switch("V", false);
+        t.Net.Link(t.N1, v);
+        t.AddHost("n1c", "02:00:00:00:00:33", true, v);
+        t.AddHost("n1d", "02:00:00:00:00:34", true, v);
+        var job = t.Map(true);
+        Assert.True(job.Error.Length == 0, "mapper error: " + job.Error);
+        Assert.True(job.FloodHosts.TryGetValue(t.Mac("N1mgmt"), out var f1) && f1.Count == 4, "N1 flood hosts: "
+            + (f1 == null ? "none" : string.Join(",", f1)));
+        string expected = "{apl1,w1}\n  APcpu\n  apl1\n  w1\n{n1a,n1b,n1c,n1d,r1}\n  {n1a,n1b,n1c,n1d}\n    {n1c,n1d}\n      n1c\n      n1d\n    N1mgmt\n    n1a\n    n1b\n  GW\n  r1\n{n2a}\n  N2mgmt\n  n2a\nM\nu1\nu2\nu3\n";
+        Assert.Equal(expected, t.Describe(job.Tree), "tree with an unmanaged switch below a flooding one");
     }
 
     // Passes the self-test but stops recording probes during the rounds: demoted while mapping.

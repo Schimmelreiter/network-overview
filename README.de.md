@@ -174,6 +174,10 @@ robust gegen verlorene Rahmen.
 Manche verwalteten Switches (z. B. Netgear Plus) fluten Rahmen an ihre eigene Verwaltungsadresse an
 alle Ports. Ihre Position wird deshalb gesondert geprüft: Ein Responder sendet eine Probe an die
 Verwaltungsadresse, und die Responder, die sie empfangen, hängen direkt an diesem Switch.
+Auch andere Switches fluten eine solche Probe, solange sie die Adresse nicht kennen – eine
+Verwaltungsadresse sendet fast nie etwas –, aber nur auf der Seite des Absenders. Die Probe wird
+deshalb ein zweites Mal von einer Station gesendet, die die erste nicht erreicht hat (wenn möglich
+vom Mapper selbst), und es zählt nur, was beide empfangen hat.
 Responder, die keine Proben aufzeichnen können (z. B. hinter dem internen Switch eines Receivers),
 dienen trotzdem als *c*: Ist der Mapper oder ein Beobachter als Wurzel per Kabel angeschlossen, ist
 jede Probe, die nicht an der Wurzel ankommt, bei *c* gelandet. Solche abgeleiteten Runden werden mit
