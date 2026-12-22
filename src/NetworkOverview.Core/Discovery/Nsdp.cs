@@ -96,37 +96,54 @@ public static class Nsdp
 
     public static List<NsdpDevice> Discover(string localIp, string localMac, int timeoutMs, Action<string>? log = null)
     {
-        var found = new Dictionary<string, NsdpDevice>();
         byte[] host = Convert.FromHexString(localMac.Replace(":", ""));
-        foreach (var (src, dst) in new[] { (63321, 63322), (63323, 63324) })
+        // older and newer firmware use different port pairs: both are asked at the same time
+        var pairs = new[] { (63321, 63322), (63323, 63324) }
+            .Select(p => Task.Factory.StartNew(() => DiscoverOn(localIp, host, p.Item1, p.Item2, timeoutMs, log),
+                                               CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        Task.WaitAll(pairs);
+        var found = new Dictionary<string, NsdpDevice>();
+        foreach (var d in pairs.SelectMany(p => p.Result.Values))
         {
-            UdpClient? u = null;
-            try
-            {
-                u = new UdpClient();
-                u.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                u.Client.Bind(new IPEndPoint(IPAddress.Parse(localIp), src));
-                u.EnableBroadcast = true;
-                u.Client.ReceiveTimeout = 150;
-                var target = new IPEndPoint(IPAddress.Broadcast, dst);
-
-                // 1. discovery of all devices
-                var req = BuildReadRequest(host, new byte[6], new[] { TlvModel, TlvName, TlvMac, TlvIp, TlvFirmware });
-                u.Send(req, req.Length, target);
-                Receive(u, found, timeoutMs);
-
-                // 2. port status, addressed to each device (some firmware ignores it in the combined request)
-                foreach (var d in found.Values.ToList())
-                {
-                    var p = BuildReadRequest(host, Convert.FromHexString(d.Mac.Replace(":", "")), new[] { TlvPortStatus });
-                    u.Send(p, p.Length, target);
-                }
-                if (found.Count > 0) Receive(u, found, 700);
-            }
-            catch (SocketException ex) { log?.Invoke($"NSDP {src}->{dst}: {ex.Message}"); }
-            finally { u?.Close(); }
+            if (!found.TryGetValue(d.Mac, out var have)) { found[d.Mac] = d; continue; }
+            if (have.Model.Length == 0) have.Model = d.Model;
+            if (have.Name.Length == 0) have.Name = d.Name;
+            if (have.IPv4.Length == 0) have.IPv4 = d.IPv4;
+            if (have.Firmware.Length == 0) have.Firmware = d.Firmware;
+            if (have.Ports.Count == 0) have.Ports.AddRange(d.Ports);
         }
         return found.Values.ToList();
+    }
+
+    static Dictionary<string, NsdpDevice> DiscoverOn(string localIp, byte[] host, int src, int dst, int timeoutMs, Action<string>? log)
+    {
+        var found = new Dictionary<string, NsdpDevice>();
+        UdpClient? u = null;
+        try
+        {
+            u = new UdpClient();
+            u.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            u.Client.Bind(new IPEndPoint(IPAddress.Parse(localIp), src));
+            u.EnableBroadcast = true;
+            u.Client.ReceiveTimeout = 150;
+            var target = new IPEndPoint(IPAddress.Broadcast, dst);
+
+            // 1. discovery of all devices
+            var req = BuildReadRequest(host, new byte[6], new[] { TlvModel, TlvName, TlvMac, TlvIp, TlvFirmware });
+            u.Send(req, req.Length, target);
+            Receive(u, found, timeoutMs);
+
+            // 2. port status, addressed to each device (some firmware ignores it in the combined request)
+            foreach (var d in found.Values.ToList())
+            {
+                var p = BuildReadRequest(host, Convert.FromHexString(d.Mac.Replace(":", "")), new[] { TlvPortStatus });
+                u.Send(p, p.Length, target);
+            }
+            if (found.Count > 0) Receive(u, found, 700);
+        }
+        catch (SocketException ex) { log?.Invoke($"NSDP {src}->{dst}: {ex.Message}"); }
+        finally { u?.Close(); }
+        return found;
     }
 
     static void Receive(UdpClient u, Dictionary<string, NsdpDevice> found, int ms)
