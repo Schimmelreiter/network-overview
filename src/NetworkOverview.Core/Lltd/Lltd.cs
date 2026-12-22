@@ -318,6 +318,10 @@ namespace NetworkOverview.Core.Lltd
         public List<string> WirelessMacs = new List<string>();
         public List<string> SwitchMacs = new List<string>();     // management addresses of (possible) switches
         public IFrameIO IO = null;
+        // Called with the management address of a switch right before its flood test. It makes the switch answer
+        // the mapper, which renews the address in the switches between the two: a switch that has forgotten
+        // it floods the test probe as well, and stations far from the tested switch would record it.
+        public Action<string> RefreshSwitch = null;
 
         // Outputs
         public volatile string Progress = "";
@@ -933,12 +937,16 @@ namespace NetworkOverview.Core.Lltd
                 L("extra " + kv.Key + " not confirmed");
             }
             // Switches that flood frames to their own management address (Netgear Plus) are found one level
-            // too high by the rounds above. A probe to that address reaches exactly the hosts on that switch.
+            // too high by the rounds above. A probe to that address reaches the hosts on that switch.
             foreach (string x in ExtraMacs)
             {
                 string m = x.ToLowerInvariant();
                 if (Cancel || clock.Elapsed.TotalSeconds > MaxSeconds || wired.Count == 0) break;
                 if (!SwitchMacs.Exists(delegate (string y) { return y.ToLowerInvariant() == m; })) continue;
+                if (RefreshSwitch != null)
+                {
+                    try { RefreshSwitch(m); Pump(50); } catch (Exception ex) { L("flood test " + m + ": " + ex.Message); }
+                }
                 List<string> f = FloodTest(m, wired, all);
                 if (f.Count == 0) continue;
                 FloodHosts[m] = f;
@@ -947,47 +955,115 @@ namespace NetworkOverview.Core.Lltd
             Tree = TopoBuilder.Build(all, RootMac, Rounds, FloodHosts);
         }
 
-        // A responder sends a probe to the management address m. If m's switch floods it, every
-        // responder directly attached to that switch records it (and the mapper, if it is attached there).
-        // A second probe from one of those hosts also catches the first sender.
+        // A station sends a probe to the management address m. A switch that floods frames addressed to itself
+        // hands it to every responder attached to it (and to the mapper, if it is attached there). Any other
+        // switch floods the probe too as long as it does not know m, and a management address hardly ever
+        // sends: but that reaches the stations on the sender's side of m only. The test is therefore repeated
+        // from a station that did not see the first probe, and only what saw both is attached to m's switch.
         List<string> FloodTest(string m, List<string> senders, List<string> all)
         {
-            HashSet<string> seen = new HashSet<string>();
-            string s = senders[0];
-            for (int pass = 0; pass < 2 && s != null; pass++)
+            string s1 = null;
+            HashSet<string> f1 = null;
+            for (int i = 0; i < senders.Count && i < 3 && f1 == null; i++)
             {
-                bool ok;
-                foreach (string h in all) if (h != s) Query(h, out ok);     // empty the sees-lists
-                mapperSeen.Clear();
+                s1 = senders[i];
+                f1 = FloodProbe(s1, m, all);
+            }
+            if (f1 == null) { L("flood test " + m + ": no responder sent the probe"); return new List<string>(); }
+            L("flood test " + m + ": from " + Station(s1) + " seen by " + Stations(f1));
+            if (f1.Count == 0) return new List<string>();
+
+            // second sender: one the first probe did not reach (the mapper sends itself), else one it reached
+            List<string> cand = new List<string>();
+            if (!f1.Contains(meStr)) cand.Add(meStr);
+            foreach (string h in senders) if (h != s1 && !f1.Contains(h)) cand.Add(h);
+            bool outside = cand.Count > 0;
+            if (!outside) foreach (string h in senders) if (h != s1) cand.Add(h);
+            string s2 = null;
+            HashSet<string> f2 = null;
+            for (int i = 0; i < cand.Count && i < 3 && f2 == null; i++)
+            {
+                s2 = cand[i];
+                f2 = FloodProbe(s2, m, all);
+            }
+            HashSet<string> res = new HashSet<string>();
+            if (f2 == null)
+            {
+                // nobody else can send: without a second view the first one stands only if it reached everybody
+                L("flood test " + m + ": no second sender");
+                if (!outside) res = f1;
+            }
+            else
+            {
+                L("flood test " + m + ": from " + Station(s2) + (outside ? " (not reached before)" : "") + " seen by " + Stations(f2));
+                if (outside) { foreach (string h in f1) if (f2.Contains(h)) res.Add(h); }
+                else { res.UnionWith(f1); res.UnionWith(f2); }
+                if (f2.Contains(s1)) res.Add(s1);
+            }
+            return new List<string>(res);
+        }
+
+        // Sends a probe from s (a responder, or the mapper itself) to m and returns the stations that recorded
+        // it. Null if the responder did not send.
+        HashSet<string> FloodProbe(string s, string m, List<string> all)
+        {
+            bool ok;
+            foreach (string h in all) if (h != s) Query(h, out ok);     // empty the sees-lists
+            mapperSeen.Clear();
+            if (s == meStr)
+            {
+                byte[] to = Fr.Mac(m);
                 for (int i = 0; i < 2; i++)
                 {
-                    EmitSingle(s, new EmitDesc(1, (byte)LearnPauseMs, Fr.Mac(s), Fr.Mac(m)));
-                    Pump(LearnPauseMs + 150);
+                    IO.Send(Fr.Build(Fr.TOS_TOPO, Fr.F_PROBE, to, me, to, me, 0, 0));
+                    Pump(LearnPauseMs);
                 }
-                foreach (string h in all)
+            }
+            else
+            {
+                // acknowledged: a probe that was not sent must not look like one that nobody saw
+                List<EmitDesc> t = new List<EmitDesc>();
+                t.Add(new EmitDesc(1, (byte)LearnPauseMs, Fr.Mac(s), Fr.Mac(m)));
+                t.Add(new EmitDesc(1, (byte)LearnPauseMs, Fr.Mac(s), Fr.Mac(m)));
+                if (!EmitAcked(s, t)) return null;
+            }
+            Pump(150);
+            HashSet<string> seen = new HashSet<string>();
+            foreach (string h in all)
+            {
+                if (h == s) continue;
+                foreach (string e in Query(h, out ok))
                 {
-                    if (h == s) continue;
-                    foreach (string e in Query(h, out ok))
-                    {
-                        string[] p = e.Split('|');
-                        if (p[0] == s && p[1] == m) { seen.Add(h); break; }
-                    }
+                    string[] p = e.Split('|');
+                    if (p[0] == s && p[1] == m) { seen.Add(h); break; }
                 }
+            }
+            if (s != meStr)
                 foreach (string e in mapperSeen)
                 {
                     string[] p = e.Split('|');
                     if (p[0] == s && p[1] == m) seen.Add(meStr);
                 }
-                mapperSeen.Clear();
-                string next = null;
-                foreach (string h in seen) if (h != s && senders.Contains(h)) { next = h; break; }
-                if (next == null) break;
-                if (pass == 0) seen.Add("?" + s);   // placeholder: s itself is confirmed by the second probe
-                s = next;
-            }
-            List<string> r = new List<string>();
-            foreach (string h in seen) if (!h.StartsWith("?")) r.Add(h);
-            return r;
+            mapperSeen.Clear();
+            return seen;
+        }
+
+        string Station(string mac)
+        {
+            if (mac == meStr) return "the mapper";
+            List<string> l = new List<string>();
+            l.Add(mac);
+            return Names(l);
+        }
+
+        string Stations(HashSet<string> macs)
+        {
+            if (macs.Count == 0) return "nobody";
+            List<string> l = new List<string>();
+            bool mapper = false;
+            foreach (string h in macs) if (h == meStr) mapper = true; else l.Add(h);
+            string r = Names(l);
+            return mapper ? (r.Length > 0 ? r + "," : "") + "the mapper" : r;
         }
 
         // Checks that a responder is in the session (answers Query); re-associates otherwise
@@ -1246,7 +1322,8 @@ namespace NetworkOverview.Core.Lltd
                 {
                     HashSet<string> F = new HashSet<string>();
                     foreach (string h in kv.Value) if (U.Contains(h)) F.Add(h);
-                    parent = parents.Contains("S0") || F.Count == 0 ? "S0" : SmallestContaining(nodes, sets, F, -1);
+                    // hosts of several switches: unmanaged switches below the flooding one passed the probe on
+                    parent = parents.Contains("S0") || F.Count == 0 ? "S0" : SmallestHolding(nodes, sets, F);
                 }
                 nodes.RemoveAll(delegate (TNode t) { return !t.IsSwitch && t.Mac == kv.Key; });
                 TNode e = new TNode();
@@ -1254,6 +1331,15 @@ namespace NetworkOverview.Core.Lltd
                 nodes.Add(e);
             }
             return nodes;
+        }
+
+        // The smallest switch that holds all of s (other than SmallestContaining, s itself may be its set)
+        static string SmallestHolding(List<TNode> nodes, List<HashSet<string>> sets, HashSet<string> s)
+        {
+            int best = 0;
+            for (int i = 1; i < sets.Count; i++)
+                if (nodes[i].IsSwitch && s.IsSubsetOf(sets[i]) && sets[i].Count < sets[best].Count) best = i;
+            return nodes[best].Id;
         }
 
         static string SmallestContaining(List<TNode> nodes, List<HashSet<string>> sets, HashSet<string> s, int self)
