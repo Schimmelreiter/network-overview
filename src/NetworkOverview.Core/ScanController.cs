@@ -27,13 +27,13 @@ public sealed class ScanController
     readonly List<string> log = new();
     MapperJob? job;
     volatile bool cancel;
-    readonly CancellationTokenSource fpCts = new();
+    readonly CancellationTokenSource cts = new();
     readonly KnownDevices known = KnownDevices.Load();
 
     public void Cancel()
     {
         cancel = true;
-        fpCts.Cancel();
+        cts.Cancel();
         if (job != null) job.Cancel = true;
     }
 
@@ -60,6 +60,33 @@ public sealed class ScanController
     }
 
     void Log(string s) { lock (log) log.Add(DateTime.Now.ToString("HH:mm:ss") + " " + s); }
+
+    /// <summary>Log lines of one discovery step. The steps run side by side; the lines of a step stay together.</summary>
+    sealed class StepLog
+    {
+        readonly List<string> lines = new();
+        public void Add(string s) { lock (lines) lines.Add(DateTime.Now.ToString("HH:mm:ss") + " " + s); }
+        public void FlushTo(List<string> log)
+        {
+            lock (lines) lock (log) { log.AddRange(lines); lines.Clear(); }
+        }
+    }
+
+    // the steps block while they wait for answers: own threads instead of pool threads
+    static Task<T> Start<T>(Func<T> step) => Task.Factory.StartNew(step, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    /// <summary>Queries one OpenWrt device; null if it is switched off (no answer to ping).</summary>
+    static OpenWrtInfo? QueryOpenWrt(string target, StepLog l)
+    {
+        // devices that are switched off (e.g. a rarely used AP) are skipped without a warning
+        if (!Reachable(target)) { l.Add($"OpenWrt {target}: no answer to ping, skipped"); return null; }
+        var o = OpenWrtClient.Query(target);
+        l.Add(o.Ok ? $"OpenWrt {target}: {o.Name}, {o.Interfaces.Count} interfaces, {o.Fdb.Count} FDB, {o.Stations.Count} Wi-Fi clients, {o.Leases.Count} leases, {o.DhcpVendor.Count} DHCP vendor classes"
+                   : $"OpenWrt {target}: {o.Error}");
+        if (o.Ok && o.DhcpServer && !o.LogDhcp)
+            l.Add($"OpenWrt {target}: DHCP vendor classes are not logged (uci set dhcp.@dnsmasq[0].logdhcp=1; uci commit dhcp; /etc/init.d/dnsmasq restart)");
+        return o;
+    }
 
     /// <summary>IPv4 addresses in the own subnet that the OpenWrt devices know (DHCP leases, ARP tables).
     /// Windows lists only devices it has talked to, so these are contacted before the neighbor table is read.</summary>
@@ -100,21 +127,60 @@ public sealed class ScanController
             WindowsNet.PingAll(WindowsNet.SubnetHosts(ad.IPv4, ad.Prefix).Where(i => i != ad.IPv4), 6000);
         }
 
-        var owrt = new List<OpenWrtInfo>();
-        foreach (var t in ad.IPv4.Length > 0 ? cfg.Targets() : Enumerable.Empty<string>())
+        // The discovery steps do not depend on each other (own sockets and ports) and mostly wait for answers,
+        // so they run side by side. Each step collects its log lines, which are written in a fixed order.
+        bool net = ad.IPv4.Length > 0 && !cancel;
+        if (net) P(L.T("StatusDiscovery"));
+        string bcast = net ? Broadcast(ad.IPv4, ad.Prefix) : "";
+        var owrtSteps = (net ? cfg.Targets() : Enumerable.Empty<string>()).Distinct().Select(t =>
         {
-            if (cancel) break;
-            P(L.T("StatusOpenWrt", t));
-            // devices that are switched off (e.g. a rarely used AP) are skipped without a warning
-            if (!Reachable(t)) { Log($"OpenWrt {t}: no answer to ping, skipped"); continue; }
-            var o = OpenWrtClient.Query(t);
-            Log(o.Ok ? $"OpenWrt {t}: {o.Name}, {o.Interfaces.Count} interfaces, {o.Fdb.Count} FDB, {o.Stations.Count} Wi-Fi clients, {o.Leases.Count} leases, {o.DhcpVendor.Count} DHCP vendor classes"
-                     : $"OpenWrt {t}: {o.Error}");
-            if (o.Ok && o.DhcpServer && !o.LogDhcp)
-                Log($"OpenWrt {t}: DHCP vendor classes are not logged (uci set dhcp.@dnsmasq[0].logdhcp=1; uci commit dhcp; /etc/init.d/dnsmasq restart)");
-            owrt.Add(o);
+            var l = new StepLog();
+            return (Log: l, Task: Start(() => QueryOpenWrt(t, l)));
+        }).ToList();
+        var nsdpLog = new StepLog();
+        var nsdpTask = net && cfg.Nsdp ? Start(() =>
+        {
+            var found = new List<NsdpDevice>();
+            try { found = Nsdp.Discover(ad.IPv4, ad.Mac, 1500, nsdpLog.Add); } catch (Exception ex) { nsdpLog.Add("NSDP: " + ex.Message); }
+            if (found.Count == 0) nsdpLog.Add("NSDP: no answer");
+            foreach (var d in found) nsdpLog.Add($"NSDP: {d.Model} '{d.Name}' {d.Mac} {d.IPv4} ports: {string.Join(" ", d.Ports)}");
+            return found;
+        }) : null;
+        var easyLog = new StepLog();
+        var easyTask = net && cfg.EasySmart ? Start(() =>
+        {
+            var found = new List<NsdpDevice>();
+            try { found = EasySmart.Discover(ad.IPv4, ad.Mac, bcast, 1500, easyLog.Add); } catch (Exception ex) { easyLog.Add("Easy Smart: " + ex.Message); }
+            if (found.Count == 0) easyLog.Add("Easy Smart: no answer");
+            foreach (var d in found) easyLog.Add($"Easy Smart: {d.Model} '{d.Name}' {d.Mac} {d.IPv4} firmware {d.Firmware}, {d.PortCount} ports");
+            return found;
+        }) : null;
+        var mdnsLog = new StepLog();
+        var mdnsTask = net && cfg.Mdns ? Start(() =>
+        {
+            var found = new List<MdnsHost>();
+            try { found = Mdns.Browse(IPAddress.Parse(ad.IPv4), 3000, mdnsLog.Add, cts.Token); } catch (Exception ex) { mdnsLog.Add("mDNS: " + ex.Message); }
+            foreach (var h in found)
+                mdnsLog.Add($"mDNS: {h.IPv4} {h.HostName} [{string.Join(", ", h.Services.Select(s => s.Type.Replace(".local", "")).Distinct())}] {h.Model()}");
+            return found;
+        }) : null;
+        var ssdpLog = new StepLog();
+        var ssdpTask = net && cfg.Ssdp ? Start(() =>
+        {
+            var found = new List<SsdpDevice>();
+            try { found = Ssdp.Discover(IPAddress.Parse(ad.IPv4), 2500, ssdpLog.Add, cts.Token); } catch (Exception ex) { ssdpLog.Add("SSDP: " + ex.Message); }
+            foreach (var x in found.Where(x => x.FriendlyName.Length > 0 || x.Model.Length > 0))
+                ssdpLog.Add($"SSDP: {x.IPv4} '{x.FriendlyName}' {x.Manufacturer} {x.Model}");
+            return found;
+        }) : null;
+
+        // OpenWrt first: leases and ARP tables tell which addresses to contact before the neighbor table is read
+        var owrt = new List<OpenWrtInfo>();
+        foreach (var step in owrtSteps)
+        {
+            if (step.Task.Result is { } o) owrt.Add(o);
+            step.Log.FlushTo(log);
         }
-        // runs while the following discovery steps wait for answers
         Task? contact = null;
         var routerIps = RouterKnownAddresses(owrt, ad);
         if (routerIps.Count > 0 && !cancel)
@@ -123,44 +189,15 @@ public sealed class ScanController
             contact = Task.Run(() => { try { WindowsNet.PingAll(routerIps, 1500); } catch (Exception ex) { Log("Ping: " + ex.Message); } });
         }
 
-        var nsdp = new List<NsdpDevice>();
-        if (cfg.Nsdp && ad.IPv4.Length > 0 && !cancel)
-        {
-            P(L.T("StatusNsdp"));
-            try { nsdp = Nsdp.Discover(ad.IPv4, ad.Mac, 1500, Log); } catch (Exception ex) { Log("NSDP: " + ex.Message); }
-            if (nsdp.Count == 0) Log("NSDP: no answer");
-            foreach (var d in nsdp) Log($"NSDP: {d.Model} '{d.Name}' {d.Mac} {d.IPv4} ports: {string.Join(" ", d.Ports)}");
-        }
-        if (cfg.EasySmart && ad.IPv4.Length > 0 && !cancel)
-        {
-            P(L.T("StatusEasySmart"));
-            var es = new List<NsdpDevice>();
-            try { es = EasySmart.Discover(ad.IPv4, ad.Mac, Broadcast(ad.IPv4, ad.Prefix), 1500, Log); } catch (Exception ex) { Log("Easy Smart: " + ex.Message); }
-            if (es.Count == 0) Log("Easy Smart: no answer");
-            foreach (var d in es)
-            {
-                Log($"Easy Smart: {d.Model} '{d.Name}' {d.Mac} {d.IPv4} firmware {d.Firmware}, {d.PortCount} ports");
-                if (!nsdp.Any(x => MacUtil.Normalize(x.Mac) == MacUtil.Normalize(d.Mac))) nsdp.Add(d);
-            }
-        }
-
-        var mdns = new List<MdnsHost>();
-        if (cfg.Mdns && ad.IPv4.Length > 0 && !cancel)
-        {
-            P(L.T("StatusMdns"));
-            try { mdns = Mdns.Browse(IPAddress.Parse(ad.IPv4), 3000, Log); } catch (Exception ex) { Log("mDNS: " + ex.Message); }
-            foreach (var h in mdns)
-                Log($"mDNS: {h.IPv4} {h.HostName} [{string.Join(", ", h.Services.Select(s => s.Type.Replace(".local", "")).Distinct())}] {h.Model()}");
-        }
-
-        var ssdp = new List<SsdpDevice>();
-        if (cfg.Ssdp && ad.IPv4.Length > 0 && !cancel)
-        {
-            P(L.T("StatusSsdp"));
-            try { ssdp = Ssdp.Discover(IPAddress.Parse(ad.IPv4), 2500, Log); } catch (Exception ex) { Log("SSDP: " + ex.Message); }
-            foreach (var x in ssdp.Where(x => x.FriendlyName.Length > 0 || x.Model.Length > 0))
-                Log($"SSDP: {x.IPv4} '{x.FriendlyName}' {x.Manufacturer} {x.Model}");
-        }
+        var nsdp = nsdpTask?.Result ?? new List<NsdpDevice>();
+        nsdpLog.FlushTo(log);
+        foreach (var d in easyTask?.Result ?? new List<NsdpDevice>())
+            if (!nsdp.Any(x => MacUtil.Normalize(x.Mac) == MacUtil.Normalize(d.Mac))) nsdp.Add(d);
+        easyLog.FlushTo(log);
+        var mdns = mdnsTask?.Result ?? new List<MdnsHost>();
+        mdnsLog.FlushTo(log);
+        var ssdp = ssdpTask?.Result ?? new List<SsdpDevice>();
+        ssdpLog.FlushTo(log);
 
         P(L.T("StatusArp"));
         contact?.Wait();
@@ -201,7 +238,6 @@ public sealed class ScanController
             fpIps.UnionWith(mdns.Select(h => h.IPv4));
             fpIps.UnionWith(ssdp.Select(x => x.IPv4));
             fpIps.RemoveWhere(i => i.Length == 0 || !MacUtil.SameSubnet(i, ad.IPv4, ad.Prefix));
-            string bcast = Broadcast(ad.IPv4, ad.Prefix);
             // Magic Home lamps (Zengge MAC) are asked directly as well
             var ipOfMac = new Dictionary<string, string>();
             foreach (var nb in neighbors) ipOfMac.TryAdd(nb.Mac, nb.IPv4);
@@ -210,7 +246,7 @@ public sealed class ScanController
                                    .Select(kv => kv.Value).Where(fpIps.Contains).ToList();
             fpTask = Task.Run(() =>
             {
-                try { fingerprints = Fingerprint.Run(IPAddress.Parse(ad.IPv4), bcast, fpIps, 500, Log, fpCts.Token, zenggeIps); }
+                try { fingerprints = Fingerprint.Run(IPAddress.Parse(ad.IPv4), bcast, fpIps, 500, Log, cts.Token, zenggeIps); }
                 catch (Exception ex) { Log("Fingerprint: " + ex.Message); }
             });
             if (!npcap) { P(L.T("StatusFingerprint")); fpTask.Wait(); }
@@ -265,7 +301,7 @@ public sealed class ScanController
         if (fpTask != null && !fpTask.IsCompleted)
         {
             P(L.T("StatusFingerprint"));
-            if (cancel) fpCts.Cancel();
+            if (cancel) cts.Cancel();
             fpTask.Wait();
         }
         foreach (var f in fingerprints.Values.OrderBy(f => MacUtil.IpKey(f.IPv4)))
