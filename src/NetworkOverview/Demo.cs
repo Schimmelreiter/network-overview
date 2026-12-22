@@ -39,7 +39,7 @@ internal static class Demo
         Add("spot", "Echo-Spot-SZ", "ap", type: DeviceType.EchoSpot, ip: "192.168.75.151", wifi: true);
         Add("fire", "Fire-TV-Stick", "ap", type: DeviceType.FireTv, ip: "192.168.75.152", wifi: true);
         Add("echo", "Echo-WZ", "gw", type: DeviceType.EchoDot, ip: "192.168.75.28", wifi: true);
-        Add("note", "Note20-Ultra-von-Silvia", "gw", type: DeviceType.Phone, ip: "192.168.75.101", wifi: true);
+        Add("note", "Note20-Ultra-von-Eva", "gw", type: DeviceType.Phone, ip: "192.168.75.101", wifi: true);
         Add("tab", "Galaxy-Tab", "gw", type: DeviceType.Tablet, ip: "192.168.75.110", wifi: true);
         Add("mini", "Google-Home-Mini", "gw", type: DeviceType.GoogleSpeaker, ip: "192.168.75.244", wifi: true);
         Add("hub", "Nest-Hub", "gw", type: DeviceType.GoogleDisplay, ip: "192.168.75.245", wifi: true);
