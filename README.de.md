@@ -36,9 +36,16 @@ ermittelt die Switch-Struktur mit demselben Verfahren wie Windows 7: dem Protoko
 - **Gerätebestimmung ohne Namen**: über das, was Geräte ankündigen (mDNS, SSDP/UPnP) und
   beantworten (eine kurze Liste aussagekräftiger TCP-Ports mit Banner, Webserver, Anmelde-Realm und
   TLS-Zertifikat, ONVIF/WS-Discovery, Magic Home, Tuya-Broadcasts, das Modell, das ein Amazon Echo
-  über seinen Spotify-Connect-Dienst nennt), danach über den Hersteller der MAC-Adresse. Vom Benutzer vergebene Namen (DHCP/DNS) verfeinern nur noch zuletzt ein allgemeines
-  Ergebnis und lassen sich abschalten. Die Details zeigen, woran ein Gerät erkannt wurde. Einmal
-  erkannt, behält ein Gerät seinen Typ, auch wenn es später im Standby oder ausgeschaltet ist.
+  über seinen Spotify-Connect-Dienst nennt, die Matter-Ankündigung eines Fire TV), danach über den
+  Hersteller der MAC-Adresse. Vom Benutzer vergebene Namen (DHCP/DNS) verfeinern nur noch zuletzt
+  ein allgemeines Ergebnis und lassen sich abschalten. Die Details zeigen, woran ein Gerät erkannt
+  wurde. Einmal erkannt, behält ein Gerät seinen Typ, auch wenn es später im Standby oder
+  ausgeschaltet ist.
+- **Vergleich unter Echos**: Ein Echo, der sein Modell nicht nennt (kein Spotify-Connect-Dienst),
+  übernimmt es von den Echos im selben Netz, die es nennen, wenn er den Stamm seines
+  mDNS-Hostnamens mit ihnen teilt (`amazon-2` und `amazon-8` teilen `amazon`). Über die Bedeutung
+  der Stämme wird nichts angenommen: Ein Stamm, den Echos verschiedener Modelle tragen,
+  entscheidet nichts, und die Details nennen die Geräte, von denen das Modell stammt.
 - **DHCP-Herstellerkennungen** aus dem Protokoll des OpenWrt-Routers (Option 60, z. B.
   `android-dhcp-14`, `MSFT 5.0`): Android-Geräte werden auch im Standby erkannt. dnsmasq
   protokolliert sie nur, wenn die DHCP-Protokollierung auf dem Router eingeschaltet ist:

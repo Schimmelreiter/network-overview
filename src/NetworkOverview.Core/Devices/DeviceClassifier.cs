@@ -93,6 +93,19 @@ public sealed class DeviceEvidence
     public bool UseNames { get; set; } = true;
 }
 
+/// <summary>One Echo for <see cref="DeviceClassifier.CompareEchos"/>.</summary>
+public sealed class EchoCandidate
+{
+    public string Name { get; init; } = "";
+    public Classification Class { get; set; }
+    /// <summary>Model text, e.g. "Amazon Echo Spot".</summary>
+    public string Model { get; set; } = "";
+    /// <summary>The device named its model itself (Spotify Connect).</summary>
+    public bool Known { get; init; }
+    /// <summary>Stems of its mDNS host names, see <see cref="MdnsHost.HostStems"/>.</summary>
+    public IReadOnlyCollection<string> Stems { get; init; } = Array.Empty<string>();
+}
+
 /// <summary>Result: the type, where it came from (localization key Src_*) and a short detail.</summary>
 public readonly record struct Classification(DeviceType Type, string Source, string Detail = "")
 {
@@ -133,6 +146,51 @@ public static class DeviceClassifier
             if (n != null) return new Classification(n.Value, "Src_Name");
         }
         return c;
+    }
+
+    /// <summary>Detail of an Echo that did not name its model.</summary>
+    public const string UnnamedEcho = "Echo";
+
+    public static bool IsEcho(DeviceType t) => t is DeviceType.EchoDot or DeviceType.EchoSpot or DeviceType.EchoShow;
+
+    /// <summary>An Echo whose model is not known from the device itself (at most guessed from its name).</summary>
+    public static bool IsUnnamedEcho(Classification c) => IsEcho(c.Type) && c.Detail == UnnamedEcho;
+
+    /// <summary>
+    /// An Echo that does not name its model takes it from the Echos of the same network that do, if it shares
+    /// the stem of its mDNS host name ("amazon-2" gives "amazon") with them. What the stems mean is not
+    /// documented, so nothing is assumed about them: a stem counts only while every Echo that carries it and
+    /// names its model names the same one, and stems that point to different models decide nothing.
+    /// </summary>
+    public static void CompareEchos(IReadOnlyList<EchoCandidate> echos)
+    {
+        var byStem = new Dictionary<string, List<EchoCandidate>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var k in echos.Where(e => e.Known))
+            foreach (var s in k.Stems)
+            {
+                if (!byStem.TryGetValue(s, out var l)) byStem[s] = l = new List<EchoCandidate>();
+                l.Add(k);
+            }
+        foreach (var u in echos.Where(e => !e.Known))
+        {
+            (DeviceType Type, string Detail)? pick = null;
+            bool conflict = false;
+            var like = new List<EchoCandidate>();
+            foreach (var s in u.Stems)
+            {
+                if (!byStem.TryGetValue(s, out var l)) continue;
+                var models = l.Select(x => (x.Class.Type, x.Class.Detail)).Distinct().ToList();
+                if (models.Count != 1) continue;                 // Echos of different models share this stem
+                if (pick != null && pick != models[0]) { conflict = true; break; }
+                pick = models[0];
+                like.AddRange(l);
+            }
+            if (pick == null || conflict) continue;
+            var names = like.Select(x => x.Name).Where(n => n.Length > 0).Distinct().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+            string shown = string.Join(", ", names.Take(3)) + (names.Count > 3 ? ", …" : "");
+            u.Class = new Classification(pick.Value.Type, "Src_Similar", pick.Value.Detail + (shown.Length > 0 ? ": " + shown : ""));
+            if (u.Model.Length == 0) u.Model = like[0].Model;
+        }
     }
 
     static string Names(DeviceEvidence e) =>
@@ -189,6 +247,12 @@ public static class DeviceClassifier
             if (fp.Has(5577) && Has(vendor, "Zengge")) return R(DeviceType.Lamp, "Src_Fingerprint", "Magic Home (5577)");
         }
 
+        // A Fire TV announces itself as a Matter casting video player (device type 35) under the name its owner
+        // gave it. Its LAN adapter has no Amazon address, so the name counts as well.
+        if (mdns != null && mdns.HasType("_matterd") && mdns.TxtValue("DT") == "35"
+            && (amazon || Has(mdns.TxtValue("DN"), @"fire\s*tv")))
+            return R(DeviceType.FireTv, "Src_Mdns", "Matter video player");
+
         // --- 3. Amazon: Echo or Fire TV ---
         // Echo speakers announce Spotify Connect + Matter with host names like "none.local" or "Android-2.local".
         bool echoLike = mdns != null && mdns.HasType("_spotify-connect") && mdns.HasType("_matter")
@@ -202,9 +266,9 @@ public static class DeviceClassifier
             {
                 // without an answer from its Spotify Connect service only the name can tell which Echo it is
                 // ("spot" must not match the mDNS service name "SpotifyConnect")
-                if (Has(names, @"show")) return R(DeviceType.EchoShow, "Src_Name", "Echo");
-                if (Has(names, @"spot(?!ify)")) return R(DeviceType.EchoSpot, "Src_Name", "Echo");
-                return R(DeviceType.EchoDot, echoLike ? "Src_Mdns" : "Src_Fingerprint", "Echo");
+                if (Has(names, @"show")) return R(DeviceType.EchoShow, "Src_Name", UnnamedEcho);
+                if (Has(names, @"spot(?!ify)")) return R(DeviceType.EchoSpot, "Src_Name", UnnamedEcho);
+                return R(DeviceType.EchoDot, echoLike ? "Src_Mdns" : "Src_Fingerprint", UnnamedEcho);
             }
             // Echo devices have no Ethernet port: an Amazon device on a cable is a Fire TV with LAN adapter
             if (amazon && e.Wireless == false) return R(DeviceType.FireTv, "Src_Vendor", "Amazon");

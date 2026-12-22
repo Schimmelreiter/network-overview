@@ -36,6 +36,10 @@ public sealed class MdnsHost
     {
         var fn = TxtValue("fn");
         if (!string.IsNullOrWhiteSpace(fn)) return fn;
+        // Matter commissioner discovery (Fire TV) carries the device name its owner chose
+        var dn = Services.FirstOrDefault(s => s.Type.StartsWith("_matterd", StringComparison.OrdinalIgnoreCase)
+                                              && s.Txt.TryGetValue("DN", out var v) && !string.IsNullOrWhiteSpace(v))?.Txt["DN"];
+        if (dn != null) return dn;
         foreach (var s in Services)
         {
             if (s.Type.StartsWith("_googlecast", StringComparison.OrdinalIgnoreCase)) continue;
@@ -44,7 +48,8 @@ public sealed class MdnsHost
             if (label.StartsWith("SpotifyConnect", StringComparison.OrdinalIgnoreCase) || IdLabel.IsMatch(label)) continue;
             if (!string.IsNullOrWhiteSpace(label)) return label;
         }
-        if (!string.IsNullOrWhiteSpace(HostName)) return Mdns.FirstLabel(HostName);
+        // a host name made of an address (Matter) is no device name either
+        if (!string.IsNullOrWhiteSpace(HostName) && !HexName.IsMatch(Mdns.FirstLabel(HostName))) return Mdns.FirstLabel(HostName);
         return null;
     }
 
@@ -70,10 +75,27 @@ public sealed class MdnsHost
         return null;
     }
 
+    /// <summary>The host names the device uses for itself, as stems without the number mDNS appends on a name
+    /// conflict ("amazon-8.local" gives "amazon"). Names made of an address or an ID (Matter) say nothing.</summary>
+    public IEnumerable<string> HostStems()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in Services.Select(s => s.Target).Append(HostName))
+        {
+            string label = Mdns.FirstLabel(name);
+            if (label.Length == 0 || HexName.IsMatch(label)) continue;
+            string stem = NumberSuffix.Replace(label, "");
+            if (stem.Length > 0 && seen.Add(stem)) yield return stem;
+        }
+    }
+
     static readonly HashSet<string> IgnoredModels = new(StringComparer.OrdinalIgnoreCase) { "MacSamba", "Xserve", "RackMac" };
     static readonly System.Text.RegularExpressions.Regex IdLabel = new(
-        @"^([0-9A-F]{16}-[0-9A-F]{16}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+        @"^([0-9A-F]{16}(-[0-9A-F]{16})?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    static readonly System.Text.RegularExpressions.Regex HexName = new(@"^[0-9A-F]{12}([0-9A-F]{4})?$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    static readonly System.Text.RegularExpressions.Regex NumberSuffix = new(@"-\d+$");
 }
 
 public sealed record DnsRecord(string Name, ushort Type, string Data, int Port, IReadOnlyList<string> Txt, string Source);
@@ -92,7 +114,8 @@ public static class Mdns
         "_spotify-connect._tcp.local", "_hap._tcp.local", "_device-info._tcp.local", "_workstation._tcp.local",
         "_smb._tcp.local", "_sonos._tcp.local", "_androidtvremote2._tcp.local", "_home-assistant._tcp.local",
         "_esphomelib._tcp.local", "_shelly._tcp.local", "_http._tcp.local", "_ssh._tcp.local", "_scanner._tcp.local",
-        "_uscan._tcp.local", "_companion-link._tcp.local", "_mqtt._tcp.local", "_matter._tcp.local"
+        "_uscan._tcp.local", "_companion-link._tcp.local", "_mqtt._tcp.local", "_matter._tcp.local",
+        "_matterd._udp.local", "_occam._udp.local"
     };
 
     public static string FirstLabel(string name)
@@ -102,7 +125,13 @@ public static class Mdns
         return i > 0 ? name[..i] : name;
     }
 
-    public static List<MdnsHost> Browse(IPAddress localIp, int durationMs, Action<string>? log = null, CancellationToken ct = default)
+    public static List<MdnsHost> Browse(IPAddress localIp, int durationMs, Action<string>? log = null, CancellationToken ct = default) =>
+        Assemble(Collect(localIp, durationMs, log, ct));
+
+    /// <summary>Asks for the services on the link and returns the records of all answers. Devices on Wi-Fi miss
+    /// the multicast questions now and then: the records of several passes can be put together with
+    /// <see cref="Assemble"/>.</summary>
+    public static List<DnsRecord> Collect(IPAddress localIp, int durationMs, Action<string>? log = null, CancellationToken ct = default)
     {
         var records = new List<DnsRecord>();
         var types = new HashSet<string>(KnownTypes, StringComparer.OrdinalIgnoreCase);
@@ -149,9 +178,8 @@ public static class Mdns
             catch (SocketException) { }
             catch (ObjectDisposedException) { break; }
         }
-        var hosts = Assemble(records);
-        log?.Invoke($"mDNS: {records.Count} records, {hosts.Count} hosts, {types.Count} service types");
-        return hosts;
+        log?.Invoke($"mDNS: {records.Count} records, {types.Count} service types");
+        return records;
     }
 
     // Ask for SRV/TXT of instances and A records of targets that were not answered yet.
@@ -305,7 +333,11 @@ public static class Mdns
             foreach (var ptr in own.Where(r => r.Type == TypePtr && !r.Name.StartsWith("_services", StringComparison.OrdinalIgnoreCase)))
             {
                 if (h.Services.Any(s => s.Instance.Equals(ptr.Data, StringComparison.OrdinalIgnoreCase))) continue;
-                var svc = new MdnsService { Type = ptr.Name, Instance = ptr.Data };
+                // a subtype ("_V65521._sub._matterd._udp.local") names instances of its service type
+                string type = ptr.Name;
+                int sub = type.IndexOf("._sub.", StringComparison.OrdinalIgnoreCase);
+                if (sub >= 0) type = type[(sub + 6)..];
+                var svc = new MdnsService { Type = type, Instance = ptr.Data };
                 var srv = records.FirstOrDefault(r => r.Type == TypeSrv && r.Name.Equals(ptr.Data, StringComparison.OrdinalIgnoreCase));
                 if (srv != null)
                 {
@@ -325,6 +357,7 @@ public static class Mdns
             // device-info carries the model of the responding host
             foreach (var txt in own.Where(r => r.Type == TypeTxt && r.Name.Contains("_device-info", StringComparison.OrdinalIgnoreCase)))
             {
+                if (h.Services.Any(s => s.Instance.Equals(txt.Name, StringComparison.OrdinalIgnoreCase))) continue;
                 var svc = new MdnsService { Type = "_device-info._tcp.local", Instance = txt.Name };
                 foreach (var kv in txt.Txt) { int eq = kv.IndexOf('='); if (eq > 0) svc.Txt[kv[..eq]] = kv[(eq + 1)..]; }
                 h.Services.Add(svc);

@@ -355,6 +355,8 @@ public static class ModelBuilder
         foreach (var o in d.OpenWrt.Where(o => o.Ok))
             foreach (var (mac, cls) in o.DhcpVendor)
                 if (ByMac(mac) is { } dn && dn.DhcpVendor.Length == 0) dn.DhcpVendor = cls;
+        var typed = new List<(Node Node, Classification Class, FingerprintInfo? Fp)>();
+        var echos = new Dictionary<Node, EchoCandidate>();
         foreach (var n in m.All)
         {
             if (n.Kind != NodeKind.Device) continue;
@@ -366,7 +368,22 @@ public static class ModelBuilder
                 Vendor = n.Vendor, Mac = n.Mac, Name = n.Name, Mdns = mh, Ssdp = sd, Fingerprint = fp, Lltd = n.Lltd, DhcpVendor = n.DhcpVendor,
                 Wireless = n.Wireless ? true : n.InTree ? false : null, UseNames = d.UseNames,
             });
+            typed.Add((n, c, fp));
+            bool named = DeviceClassifier.IsEcho(c.Type) && c.Source == "Src_Fingerprint" && fp != null && fp.SpotifyModel.Length > 0;
+            if (named || DeviceClassifier.IsUnnamedEcho(c))
+                echos[n] = new EchoCandidate
+                {
+                    Name = n.Name.Length > 0 ? n.Name : n.IPv4, Class = c, Model = fp?.Model() ?? "", Known = named,
+                    Stems = mh?.HostStems().ToList() ?? new List<string>(),
+                };
+        }
+        // an Echo that does not name its model is compared with the ones that do
+        DeviceClassifier.CompareEchos(echos.Values.ToList());
+        foreach (var (n, cls, fp) in typed)
+        {
+            var c = cls;
             string fpModel = fp?.Model() ?? "";
+            if (echos.TryGetValue(n, out var echo)) { c = echo.Class; if (fpModel.Length == 0) fpModel = echo.Model; }
             if (d.Known != null)
             {
                 c = d.Known.Apply(n.Mac, c, n.Model.Length > 0 ? n.Model : fpModel, out var knownModel);

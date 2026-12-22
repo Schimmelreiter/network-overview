@@ -34,6 +34,7 @@ var tests = new List<(string Name, Action Body)>
     ("OpenWrt: parse script output", MiscTests.OpenWrtParse),
     ("Device classifier", MiscTests.Classifier),
     ("Device classifier: evidence before names", MiscTests.ClassifierEvidence),
+    ("Device classifier: Echo models by comparison, Fire TV via Matter", MiscTests.EchoComparison),
     ("DHCP vendor classes from the OpenWrt log", MiscTests.DhcpVendorClasses),
     ("Known devices and map cache", MiscTests.KnownAndCache),
     ("Fingerprint: local web servers, motionEye streams, Tuya decoding", MiscTests.FingerprintLocal),
@@ -606,6 +607,103 @@ static class MiscTests
         Assert.Equal(DeviceType.Iot, K("02:00:00:00:00:03", "", F(6668)).Type, "Tuya port");
     }
 
+    // An Echo without Spotify Connect does not name its model: it is compared with the Echos that do, by the stems
+    // of their mDNS host names. A Fire TV announces itself as a Matter video player.
+    public static void EchoComparison()
+    {
+        const string amazon = "18:0b:1b:53:15:2d";
+        MdnsHost Host(string ip, params string[] targets)
+        {
+            var h = new MdnsHost { IPv4 = ip, HostName = "0200000000AB.local" };
+            h.Services.Add(new MdnsService { Type = "_matter._tcp.local", Instance = "0123456789ABCDEF-0011223344556677._matter._tcp.local", Target = "0200000000AB.local", Port = 5541 });
+            foreach (var t in targets)
+                h.Services.Add(new MdnsService { Type = "_occam._udp.local", Instance = "6f1e2d3c-0000-4000-8000-00000000000" + h.Services.Count + "._occam._udp.local", Target = t });
+            return h;
+        }
+        Assert.Equal("amazon", string.Join(",", Host("192.168.75.2", "amazon-2.local").HostStems()), "stem without the conflict number");
+        Assert.Equal("Android,none", string.Join(",", Host("192.168.75.3", "Android-7.local", "none-10.local").HostStems()), "two stems");
+        Assert.Equal("", string.Join(",", Host("192.168.75.4").HostStems()), "names made of an address are no stems");
+        // a subtype PTR alone still tells the service type
+        var subOnly = Mdns.Assemble(new List<DnsRecord>
+        {
+            new("_V65521._sub._matterd._udp.local", Mdns.TypePtr, "0123456789ABCDEF._matterd._udp.local", 0, Array.Empty<string>(), "192.168.75.40"),
+            new("0123456789ABCDEF._matterd._udp.local", Mdns.TypeTxt, "", 0, new[] { "DT=35", "DN=Fire TV Bedroom" }, "192.168.75.40"),
+        });
+        Assert.True(subOnly.Count == 1 && subOnly[0].HasType("_matterd") && subOnly[0].TxtValue("DT") == "35", "service type from a subtype");
+
+        EchoCandidate E(string name, DeviceType t, string detail, bool known, params string[] stems) => new()
+        {
+            Name = name, Class = new Classification(t, known ? "Src_Fingerprint" : t == DeviceType.EchoDot ? "Src_Fingerprint" : "Src_Name", detail),
+            Model = known ? "Amazon " + detail : "", Known = known, Stems = stems,
+        };
+        var spot = E("u-spot", DeviceType.EchoDot, DeviceClassifier.UnnamedEcho, false, "amazon");
+        var shared = E("u-shared", DeviceType.EchoDot, DeviceClassifier.UnnamedEcho, false, "none");
+        var show = E("u-show", DeviceType.EchoDot, DeviceClassifier.UnnamedEcho, false, "android", "none");
+        var conflict = E("u-conflict", DeviceType.EchoSpot, DeviceClassifier.UnnamedEcho, false, "amazon", "Android");
+        var noStem = E("u-nostem", DeviceType.EchoDot, DeviceClassifier.UnnamedEcho, false);
+        DeviceClassifier.CompareEchos(new List<EchoCandidate>
+        {
+            E("spot-b", DeviceType.EchoSpot, "Echo Spot", true, "amazon"), E("spot-a", DeviceType.EchoSpot, "Echo Spot", true, "amazon"),
+            E("dot-a", DeviceType.EchoDot, "Echo Dot", true, "none"), E("show-a", DeviceType.EchoShow, "Echo Show 8", true, "Android", "none"),
+            spot, shared, show, conflict, noStem,
+        });
+        Assert.Equal(DeviceType.EchoSpot, spot.Class.Type, "same stem as the Echo Spots");
+        Assert.Equal("Src_Similar", spot.Class.Source, "source of a compared Echo");
+        Assert.Equal("Echo Spot: spot-a, spot-b", spot.Class.Detail, "detail names the devices it was compared with");
+        Assert.Equal("Amazon Echo Spot", spot.Model, "model of a compared Echo");
+        Assert.True(!spot.Class.Strong, "a comparison is not remembered as evidence");
+        Assert.Equal(DeviceClassifier.UnnamedEcho, shared.Class.Detail, "a stem that Echos of different models share decides nothing");
+        Assert.Equal(DeviceType.EchoShow, show.Class.Type, "the stem only the Echo Show carries decides");
+        Assert.Equal("Echo Show 8: show-a", show.Class.Detail, "Echo Show detail");
+        Assert.Equal("Src_Name", conflict.Class.Source, "stems that point to different models decide nothing");
+        Assert.Equal(DeviceClassifier.UnnamedEcho, noStem.Class.Detail, "no stem, no comparison");
+        var alone = E("u-alone", DeviceType.EchoDot, DeviceClassifier.UnnamedEcho, false, "amazon");
+        DeviceClassifier.CompareEchos(new List<EchoCandidate> { alone });
+        Assert.Equal(DeviceClassifier.UnnamedEcho, alone.Class.Detail, "nothing to compare with");
+
+        // the whole way through the model: two Echos name their model, the third one does not
+        FingerprintInfo Fp(string model) { var f = new FingerprintInfo(); foreach (var p in new[] { 4070, 5541, 55443 }) f.Open[p] = ""; if (model.Length > 0) { f.SpotifyBrand = "Amazon"; f.SpotifyModel = model; } return f; }
+        var data = new ScanData
+        {
+            Adapter = new AdapterInfo { Name = "Ethernet", Mac = "02:00:00:00:00:01", IPv4 = "192.168.75.60", Gateway = "192.168.75.1" },
+            Neighbors =
+            {
+                new Neighbor { Mac = "18:0b:1b:00:00:01", IPv4 = "192.168.75.31" }, new Neighbor { Mac = "18:0b:1b:00:00:02", IPv4 = "192.168.75.32" },
+                new Neighbor { Mac = "18:0b:1b:00:00:03", IPv4 = "192.168.75.33" }, new Neighbor { Mac = "18:0b:1b:00:00:04", IPv4 = "192.168.75.34" },
+            },
+            Mdns = { Host("192.168.75.31", "amazon-8.local"), Host("192.168.75.32", "amazon.local"), Host("192.168.75.33", "amazon-2.local"), Host("192.168.75.34", "none-7.local") },
+            Fingerprints = { ["192.168.75.31"] = Fp("Echo_Spot"), ["192.168.75.32"] = Fp("Echo_Spot"), ["192.168.75.33"] = Fp(""), ["192.168.75.34"] = Fp("Echo_Dot") },
+            ReverseNames = { ["192.168.75.31"] = "echo-a", ["192.168.75.32"] = "echo-b", ["192.168.75.33"] = "echo-c", ["192.168.75.34"] = "echo-d" },
+        };
+        L.SetLanguage("en");
+        var m = ModelBuilder.Build(data);
+        var n = m.All.First(x => x.IPv4 == "192.168.75.33");
+        Assert.Equal(DeviceType.EchoSpot, n.DeviceType, "compared Echo in the model");
+        Assert.Equal("Src_Similar", n.Source, "compared Echo: source in the model");
+        Assert.Equal("Echo Spot: echo-a, echo-b", n.SourceDetail, "compared Echo: detail in the model");
+        Assert.Equal("Amazon Echo Spot", n.Model, "compared Echo: model in the model");
+        Assert.Equal("Src_Fingerprint", m.All.First(x => x.IPv4 == "192.168.75.31").Source, "an Echo that names its model keeps its source");
+        Assert.Equal(DeviceType.EchoDot, m.All.First(x => x.IPv4 == "192.168.75.34").DeviceType, "the Echo Dot stays one");
+
+        // Fire TV: Matter casting video player (device type 35) with the name its owner gave it
+        MdnsHost Player(string name)
+        {
+            var h = new MdnsHost { IPv4 = "192.168.75.40" };
+            var svc = new MdnsService { Type = "_matterd._udp.local", Instance = "0123456789ABCDEF._matterd._udp.local", Target = "0200000000CD.local", Port = 5550 };
+            svc.Txt["VP"] = "65521+32769"; svc.Txt["DT"] = "35"; svc.Txt["DN"] = name;
+            h.Services.Add(svc);
+            return h;
+        }
+        Classification C(string mac, MdnsHost h, FingerprintInfo? fp = null) =>
+            DeviceClassifier.Classify(new DeviceEvidence { Mac = mac, Vendor = VendorDb.Lookup(mac), Mdns = h, Fingerprint = fp, Wireless = false });
+        var tv = C(amazon, Player("Bedroom"));
+        Assert.Equal(DeviceType.FireTv, tv.Type, "Fire TV by Matter"); Assert.Equal("Src_Mdns", tv.Source, "Fire TV by Matter: source");
+        Assert.Equal(DeviceType.FireTv, C("02:00:00:00:00:21", Player("Fire TV Living Room")).Type, "Fire TV on a LAN adapter, by its own name");
+        Assert.True(C("02:00:00:00:00:22", Player("Living Room TV")).Type != DeviceType.FireTv, "a video player of another vendor is no Fire TV");
+        Assert.Equal("Fire TV Living Room", Player("Fire TV Living Room").FriendlyName() ?? "", "Matter device name as friendly name");
+        Assert.Equal(DeviceType.EchoShow, C(amazon, Player("Kitchen"), Fp("Echo_Show_15")).Type, "an Echo Show that is a video player stays an Echo Show");
+    }
+
     static System.Net.Sockets.TcpListener Serve(int port, string response)
     {
         var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, port);
@@ -754,6 +852,17 @@ static class MiscTests
         Assert.True(k2.Forget("24:FC:E5:BC:01:15"), "forget");
         Assert.True(!k2.Forget("24:fc:e5:bc:01:15"), "forget twice");
         Assert.Equal("Src_Default", k2.Apply("24:fc:e5:bc:01:15", new Classification(DeviceType.Computer, "Src_Default"), "", out _).Source, "forgotten");
+        // an Echo keeps the model it named or got by comparison when it says nothing the next time
+        var unnamed = new Classification(DeviceType.EchoDot, "Src_Fingerprint", DeviceClassifier.UnnamedEcho);
+        Assert.Equal("Src_Fingerprint", k2.Apply("18:0b:1b:00:00:07", unnamed, "", out _).Source, "unnamed Echo, nothing remembered");
+        k2.Apply("18:0b:1b:00:00:07", new Classification(DeviceType.EchoSpot, "Src_Similar", "Echo Spot: echo-a"), "Amazon Echo Spot", out _);
+        var kept = k2.Apply("18:0b:1b:00:00:07", unnamed, "", out model);
+        Assert.Equal(DeviceType.EchoSpot, kept.Type, "compared Echo remembered"); Assert.Equal("Src_Previous", kept.Source, "compared Echo: remembered source");
+        Assert.Equal("Amazon Echo Spot", model, "compared Echo: remembered model");
+        kept = k2.Apply("18:0b:1b:00:00:07", unnamed, "", out _);
+        Assert.Equal(DeviceType.EchoSpot, kept.Type, "an unnamed Echo does not overwrite what is remembered");
+        Assert.Equal(DeviceType.EchoShow, k2.Apply("18:0b:1b:00:00:07", new Classification(DeviceType.EchoShow, "Src_Fingerprint", "Echo Show 8"), "Amazon Echo Show 8", out _).Type, "a named model replaces it");
+        Assert.Equal(DeviceType.EchoShow, k2.Apply("18:0b:1b:00:00:07", unnamed, "", out _).Type, "the named model is remembered");
         File.Delete(path);
 
         var m = new NetworkModel();

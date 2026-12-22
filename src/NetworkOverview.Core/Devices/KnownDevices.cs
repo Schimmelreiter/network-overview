@@ -2,7 +2,8 @@ using System.Text.Json;
 
 namespace NetworkOverview.Core.Devices;
 
-/// <summary>A device type that was once determined from strong evidence (mDNS, SSDP, fingerprint).</summary>
+/// <summary>A device type that was once determined from strong evidence (mDNS, SSDP, fingerprint) or from the
+/// comparison with devices of the same kind.</summary>
 public sealed class KnownDevice
 {
     public DeviceType Type { get; set; }
@@ -63,9 +64,17 @@ public sealed class KnownDevices
     {
         knownModel = "";
         if (mac.Length == 0) return c;
+        // An Echo that named its model in an earlier scan, or got it from the comparison with other Echos, keeps
+        // it when neither worked this time: its Spotify Connect and mDNS answers come and go.
+        if (DeviceClassifier.IsUnnamedEcho(c) && Devices.TryGetValue(mac, out var echo)
+            && DeviceClassifier.IsEcho(echo.Type) && echo.Detail != DeviceClassifier.UnnamedEcho)
+        {
+            knownModel = echo.Model;
+            return new Classification(echo.Type, "Src_Previous", echo.Seen.ToString("g"));
+        }
         // the operating system (DHCP vendor class "MSFT", Linux ...) changes with every boot of a multi-boot PC:
         // a computer identified that way is not remembered
-        if (c.Strong && !(c.Source == "Src_Dhcp" && c.Type == DeviceType.Computer))
+        if (c.Strong && !(c.Source == "Src_Dhcp" && c.Type == DeviceType.Computer) || c.Source == "Src_Similar")
         {
             Devices[mac] = new KnownDevice { Type = c.Type, Source = c.Source, Detail = c.Detail, Model = model, Seen = DateTime.Now };
             return c;
