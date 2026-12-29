@@ -32,7 +32,10 @@ ermittelt die Switch-Struktur mit demselben Verfahren wie Windows 7: dem Protoko
   neuere Netgear-Switches).
 - **Gerätetypen mit eigenen Symbolen**: Echo Dot, Echo Spot, Echo Show, Fire TV, Google-Lautsprecher
   und -Displays, Chromecast, Smartphones, Tablets, Drucker, Fernseher, NAS, Receiver (Set-Top-Boxen wie Vu+, GigaBlue, Dreambox), Heizungsregler, Klimageräte, IP-Kameras,
-  Lampen, IoT-Geräte.
+  Lampen, Smartwatches, Router, IoT-Geräte.
+- **Router mit eigenem Bild**: Ein Router, der per UPnP ein Bild von sich anbietet, z. B. eine FRITZ!Box, wird
+  damit angezeigt. Eine FRITZ!Box wird direkt gefragt; das klappt also auch, wenn ihre Statusinformationen
+  über UPnP abgeschaltet sind.
 - **Gerätebestimmung ohne Namen**: über das, was Geräte ankündigen (mDNS, SSDP/UPnP) und
   beantworten (eine kurze Liste aussagekräftiger TCP-Ports mit Banner, Webserver, Anmelde-Realm und
   TLS-Zertifikat, ONVIF/WS-Discovery, Magic Home, Tuya-Broadcasts, das Modell, das ein Amazon Echo
@@ -52,13 +55,18 @@ ermittelt die Switch-Struktur mit demselben Verfahren wie Windows 7: dem Protoko
   `uci set dhcp.@dnsmasq[0].logdhcp=1; uci commit dhcp; /etc/init.d/dnsmasq restart`.
   Ein Gerät erscheint nach seiner nächsten DHCP-Erneuerung; das Scan-Protokoll vermerkt, wenn der
   Router sie nicht protokolliert.
+- **Ausgeschaltete Geräte**: Die Nachbartabelle von Windows behält Geräte noch eine Weile, nachdem sie
+  ausgeschaltet wurden. Jedes Gerät wird daher per ARP gefragt; wer nicht antwortet, wird nicht eingemessen
+  (Switches verteilen Rahmen an unbekannte Adressen überallhin, das Gerät erschiene sonst am obersten Switch).
+  Solche Geräte erscheinen blass und mit „offline“ dort, wo sie zuletzt gemessen wurden, höchstens 14 Tage lang,
+  sonst unter „Weitere Geräte“.
 - **Letzte Karte beim Start**: Die vorige Karte erscheint sofort, während neu gescannt wird. Ein
   abgebrochener oder fehlgeschlagener Scan ersetzt keine vollständige Karte (außer sie ist älter als
   eine Woche).
 - Hell- und Dunkelmodus nach Windows-Einstellung, Sprachen Deutsch, Englisch, Spanisch und
   Französisch.
 - Tooltips und Details, Kontextmenü (Weboberfläche, Freigaben, Videostreams von motionEye-Servern,
-  Wake-on-LAN, Adressen kopieren, gemerkten Gerätetyp vergessen), Zoom
+  Wake-on-LAN, Adressen kopieren, gemerktes Gerät vergessen), Zoom
   (Strg + Mausrad), Export als PNG, Protokoll des Scans.
 
 ## Voraussetzungen

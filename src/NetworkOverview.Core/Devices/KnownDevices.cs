@@ -13,6 +13,17 @@ public sealed class KnownDevice
     public DateTime Seen { get; set; }
 }
 
+/// <summary>Where a wired device was measured: the switch by its address (if it has one) and by the devices next to it.
+/// The switches found by the topology tests have no identity of their own.</summary>
+public sealed class KnownPosition
+{
+    public string Name { get; set; } = "";
+    public string IPv4 { get; set; } = "";
+    public string Switch { get; set; } = "";
+    public List<string> Neighbors { get; set; } = new();
+    public DateTime Seen { get; set; }
+}
+
 /// <summary>
 /// Remembers per MAC address what a device was identified as, so that devices in standby or switched off
 /// (which then answer nothing) keep their type in later scans.
@@ -20,6 +31,12 @@ public sealed class KnownDevice
 public sealed class KnownDevices
 {
     public Dictionary<string, KnownDevice> Devices { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Last measured positions of wired devices, used while they are switched off.</summary>
+    public Dictionary<string, KnownPosition> Positions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A device that did not answer for longer is no longer shown at its old position.</summary>
+    public static readonly TimeSpan KeepPosition = TimeSpan.FromDays(14);
 
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
@@ -37,6 +54,7 @@ public sealed class KnownDevices
                 if (k != null)
                 {
                     k.Devices = new Dictionary<string, KnownDevice>(k.Devices, StringComparer.OrdinalIgnoreCase);
+                    k.Positions = new Dictionary<string, KnownPosition>(k.Positions ?? new(), StringComparer.OrdinalIgnoreCase);
                     return k;
                 }
             }
@@ -56,8 +74,8 @@ public sealed class KnownDevices
         catch (Exception) { }
     }
 
-    /// <summary>Drops what is remembered about a device (a wrong type would otherwise stay); true if there was an entry.</summary>
-    public bool Forget(string mac) => Devices.Remove(mac);
+    /// <summary>Drops what is remembered about a device, type and position (a wrong type would otherwise stay); true if there was an entry.</summary>
+    public bool Forget(string mac) => Devices.Remove(mac) | Positions.Remove(mac);
 
     /// <summary>Applies remembered knowledge to a weak result and records strong results.</summary>
     public Classification Apply(string mac, Classification c, string model, out string knownModel)

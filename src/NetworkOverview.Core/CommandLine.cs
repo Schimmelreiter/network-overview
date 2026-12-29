@@ -77,6 +77,9 @@ public static class CommandLine
     {
         var version = (Assembly.GetEntryAssembly() ?? typeof(CommandLine).Assembly)
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+        var nodes = MapCache.NodeSnapshot(r.Model, Json);
+        // pictures would only blow up the export
+        foreach (var n in nodes) n.Remove(nameof(Node.Icon));
         return JsonSerializer.Serialize(new
         {
             Version = version,
@@ -87,7 +90,7 @@ public static class CommandLine
             r.Status,
             r.Incomplete,
             r.Warnings,
-            Nodes = MapCache.NodeSnapshot(r.Model, Json),
+            Nodes = nodes,
             r.Log,
         }, Json);
     }

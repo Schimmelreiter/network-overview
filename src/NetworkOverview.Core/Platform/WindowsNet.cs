@@ -103,6 +103,8 @@ public static class WindowsNet
     static extern int GetIpNetTable2(ushort family, out IntPtr table);
     [DllImport("iphlpapi.dll")]
     static extern void FreeMibTable(IntPtr table);
+    [DllImport("iphlpapi.dll")]
+    static extern int ResolveIpNetEntry2(IntPtr row, IntPtr sourceAddress);
 
     const int RowSize = 88;           // sizeof(MIB_IPNET_ROW2) on x86/x64/arm64
     const int OffIfIndex = 28, OffPhys = 40, OffPhysLen = 72, OffState = 76;
@@ -131,6 +133,41 @@ public static class WindowsNet
         }
         finally { FreeMibTable(table); }
         return res;
+    }
+
+    /// <summary>
+    /// Asks the given neighbors by ARP and returns the MAC addresses that did not answer. The neighbor table keeps
+    /// devices long after they were switched off; an ARP request is answered by every device that is on, even if
+    /// it ignores pings. An error other than "unreachable" counts as an answer.
+    /// </summary>
+    public static HashSet<string> FindSilent(IEnumerable<Neighbor> neighbors, int interfaceIndex)
+    {
+        var silent = new HashSet<string>();
+        if (!OperatingSystem.IsWindows()) return silent;
+        var tasks = neighbors.Select(n => Task.Factory.StartNew(() => (n.Mac, Ok: Answers(n, interfaceIndex) || Answers(n, interfaceIndex)),
+                                                                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        Task.WaitAll(tasks);
+        // a device with several addresses is on if one of them answers
+        foreach (var g in tasks.Select(t => t.Result).GroupBy(r => r.Mac))
+            if (g.All(r => !r.Ok)) silent.Add(g.Key);
+        return silent;
+    }
+
+    const int ErrorBadNetName = 67, ErrorNetworkUnreachable = 1231, ErrorHostUnreachable = 1232;
+
+    static bool Answers(Neighbor n, int interfaceIndex)
+    {
+        if (!IPAddress.TryParse(n.IPv4, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork) return true;
+        IntPtr row = Marshal.AllocHGlobal(RowSize);
+        try
+        {
+            Marshal.Copy(new byte[RowSize], 0, row, RowSize);
+            Marshal.WriteInt16(row, 0, 2 /* AF_INET */);
+            Marshal.Copy(ip.GetAddressBytes(), 0, row + 4, 4);
+            Marshal.WriteInt32(row, OffIfIndex, interfaceIndex);
+            return ResolveIpNetEntry2(row, IntPtr.Zero) is not (ErrorBadNetName or ErrorNetworkUnreachable or ErrorHostUnreachable);
+        }
+        finally { Marshal.FreeHGlobal(row); }
     }
 
     // ---------------- Wi-Fi (netsh, keys are not localized) ----------------

@@ -341,8 +341,9 @@ public sealed class MainForm : Form
         bool ip = n.IPv4.Length > 0;
         miWeb.Enabled = ip; miShare.Enabled = ip; miIp.Enabled = ip; miMac.Enabled = n.Mac.Length > 0;
         miWake.Visible = n.Mac.Length > 0 && !n.IsSelf && n.Kind == NodeKind.Device;
-        // a remembered type (devices.json) that is wrong would otherwise stay for good
-        miForget.Visible = n.Mac.Length > 0 && n.Kind == NodeKind.Device && n.Source == "Src_Previous";
+        // a remembered type (devices.json) that is wrong would otherwise stay for good, and a device that is gone
+        // would stay on the map until its remembered position expires
+        miForget.Visible = n.Mac.Length > 0 && n.Kind == NodeKind.Device && (n.Source == "Src_Previous" || n.Offline);
         miForget.Enabled = scan == null;
         miStreams.DropDownItems.Clear();
         foreach (var s in n.Streams)

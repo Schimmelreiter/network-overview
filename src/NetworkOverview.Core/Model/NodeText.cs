@@ -19,6 +19,7 @@ public static class NodeText
     {
         var l = new List<string> { n.Title };
         if (n.IsSelf) l.Add(L.T("ThisComputer"));
+        if (n.Offline) l.Add(L.T("OfflineDetail"));
         if (n.Kind != NodeKind.Internet) l.Add(L.T("Type", TypeName(n)));
         if (n.Kind == NodeKind.Device && n.Source.Length > 0)
             l.Add(L.T("DetectedBy", L.T(n.Source) + (n.SourceDetail.Length > 0 ? " (" + n.SourceDetail + ")" : "")));
@@ -50,6 +51,7 @@ public static class NodeText
 
     public static string Subtitle(Node n)
     {
+        if (n.Offline) return n.IPv4.Length > 0 && n.Title != n.IPv4 ? n.IPv4 + " · " + L.T("Offline") : L.T("Offline");
         if (n.Kind == NodeKind.AccessPoint && n.Ssid.Length > 0) return n.Ssid;
         if (n.Managed && n.Model.Length > 0 && n.Model != n.Title) return n.Model;
         if (n.IPv4.Length > 0 && n.Title != n.IPv4 && n.Kind is not (NodeKind.Internet or NodeKind.Switch)) return n.IPv4;

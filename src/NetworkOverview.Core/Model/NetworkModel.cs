@@ -48,6 +48,10 @@ public sealed class Node
     public bool IsGateway { get; set; }
     public bool HasWifiClients { get; set; }
     public bool InTree { get; set; }
+    /// <summary>Known from the neighbor table or an earlier scan, but it did not answer during this one.</summary>
+    public bool Offline { get; set; }
+    /// <summary>Picture the device offers of itself (UPnP icon, PNG or JPEG, base64); used for routers.</summary>
+    public string Icon { get; set; } = "";
     public string ApKey { get; set; } = "";
     [System.Text.Json.Serialization.JsonIgnore] public OpenWrtInfo? OpenWrt { get; set; }
     /// <summary>How the device type was determined (localization key Src_*) and a short detail.</summary>

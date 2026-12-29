@@ -28,6 +28,8 @@ public enum DeviceType
     AirConditioner,
     Camera,
     Lamp,
+    Router,
+    Watch,
 }
 
 /// <summary>Vendor lookup by MAC prefix (IEEE MA-L registry, embedded).</summary>
@@ -135,6 +137,7 @@ public static class DeviceClassifier
         if (c.Type == DeviceType.Phone && c.Source == "Src_Dhcp")
         {
             var names = Names(e);
+            if (Has(names, WatchNames)) return new Classification(DeviceType.Watch, "Src_Name", c.Detail);
             if (Has(names, @"ipad|tab\b|galaxy[-_ ]?tab|tablet|\bsm-t\d")) return new Classification(DeviceType.Tablet, "Src_Name", c.Detail);
             if (Has(names, @"fire[-_ ]?tv|\baft[a-z]")) return new Classification(DeviceType.FireTv, "Src_Name", c.Detail);
             if (Has(names, @"webos|bravia|tizen|smart[-_ ]?tv|\btv\b|fernseher|shield")) return new Classification(DeviceType.Tv, "Src_Name", c.Detail);
@@ -193,6 +196,8 @@ public static class DeviceClassifier
         }
     }
 
+    const string WatchNames = @"smart[-_ ]?watch|(galaxy|pixel|apple|huawei|oneplus|xiaomi|redmi|mi|moto)[-_ ]?watch|\bwatch\d*\b|\bfossil\b|ticwatch|amazfit|fitbit|\bgarmin\b|wear[-_ ]?os";
+
     static string Names(DeviceEvidence e) =>
         string.Join(" ", new[] { e.Name, e.Mdns?.FriendlyName(), e.Mdns?.HostName }.Where(s => !string.IsNullOrEmpty(s)));
 
@@ -246,6 +251,9 @@ public static class DeviceClassifier
             if (fp.MagicHomeModel.Length > 0) return R(DeviceType.Lamp, "Src_Fingerprint", "Magic Home");
             if (fp.Has(5577) && Has(vendor, "Zengge")) return R(DeviceType.Lamp, "Src_Fingerprint", "Magic Home (5577)");
         }
+
+        // a router that is not the gateway (second line, repeater of the same maker) describes itself via UPnP
+        if (ssdp != null && ssdp.IsRouter && !e.Lltd) return R(DeviceType.Router, "Src_Ssdp", ssdp.Model);
 
         // A Fire TV announces itself as a Matter casting video player (device type 35) under the name its owner
         // gave it. Its LAN adapter has no Amazon address, so the name counts as well.
@@ -314,6 +322,7 @@ public static class DeviceClassifier
         if (Has(vendor, @"Sonos|Roku|Bose|Yamaha|Denon|Harman")) return R(DeviceType.MediaPlayer, "Src_Vendor");
         if (Has(vendor, "Zengge")) return R(DeviceType.Lamp, "Src_Vendor", "Magic Home");   // makes LED lamps and LED controllers only
 
+
         // --- 6. generic IoT evidence ---
         if (fp != null && fp.Tuya) return R(DeviceType.Iot, "Src_Fingerprint", "Tuya");
         if (fp != null && fp.Has(502) && !e.Lltd) return R(DeviceType.Iot, "Src_Fingerprint", "Modbus");
@@ -322,6 +331,8 @@ public static class DeviceClassifier
         if (prefix is "00:1c:c2" or "7c:fa:80") return R(DeviceType.Iot, "Src_Vendor", "Wi-Fi module");   // Dreo fan heater, Worx Landroid
         if (fp != null && fp.Banner(@"^SSH-") && !fp.Any("dropbear")) return R(DeviceType.Computer, "Src_Fingerprint", "SSH");
         if (Has(e.DhcpVendor, @"^MSFT")) return R(DeviceType.Computer, "Src_Dhcp", "Windows");
+        // last: the vendor also made Wi-Fi sticks for computers
+        if (Ssdp.IsFritzVendor(vendor) && !e.Lltd) return R(DeviceType.Router, "Src_Vendor", "FRITZ!");
         return R(DeviceType.Computer, e.Lltd ? "Src_Lltd" : "Src_Default");
     }
 
@@ -347,6 +358,7 @@ public static class DeviceClassifier
         if (Has(names, @"vu\+|vuplus|\b(duo|solo|uno|zero|ultimo)(2|4k|4kse|se)\b|\bultimo|gigablue|\bgb[-_ ]?(quad|ue|trio|ip)|dreambox|\bdm\d{3,4}\b|enigma|zgemma|osmio|\bet\d{4}\b|quadbox|formuler|(?<!av[-_ ]?)receiver|set[-_ ]?top|sat[-_ ]?box"))
             return DeviceType.Receiver;
         if (Has(names, @"webos|lgwebos|bravia|tizen|smart[-_ ]?tv|\btv\b|fernseher")) return DeviceType.Tv;
+        if (Has(names, WatchNames)) return DeviceType.Watch;   // before the phones: "Galaxy-Watch"
         if (Has(names, @"ipad|tab\b|galaxy[-_ ]?tab|tablet|\bsm-t\d")) return DeviceType.Tablet;
         if (Has(names, @"iphone|pixel|galaxy|\bnote\s?\d|\bs\d{2}\b|\ba\d{2}s?\b|redmi|xiaomi|huawei|oneplus|android|motorola|\bmoto\b|smartphone|handy|phone"))
             return DeviceType.Phone;
