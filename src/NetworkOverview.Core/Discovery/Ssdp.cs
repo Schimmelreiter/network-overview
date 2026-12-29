@@ -103,18 +103,18 @@ public static class Ssdp
 
     const int MaxDescription = 512 * 1024, MaxIcon = 256 * 1024;
 
-    static HttpClient Http(int maxBytes) =>
-        new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(3), MaxResponseContentBufferSize = maxBytes };
+    static HttpClient Http(int maxBytes, int timeoutMs) =>
+        new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMilliseconds(timeoutMs), MaxResponseContentBufferSize = maxBytes };
 
     /// <summary>
     /// Completes the devices found: a FRITZ!Box answers the general search only if "transmit status information
     /// over UPnP" is enabled, but hands out its description when asked directly. Routers are also asked for the
     /// picture they offer of themselves.
     /// </summary>
-    public static void CompleteRouters(List<SsdpDevice> found, IEnumerable<string> fritzIps, Action<string>? log = null, CancellationToken ct = default, int port = 49000)
+    public static void CompleteRouters(List<SsdpDevice> found, IEnumerable<string> fritzIps, Action<string>? log = null, CancellationToken ct = default, int port = 49000, int timeoutMs = 3000)
     {
-        using var http = Http(MaxDescription);
-        using var pictures = Http(MaxIcon);
+        using var http = Http(MaxDescription, timeoutMs);
+        using var pictures = Http(MaxIcon, timeoutMs);
         async Task<SsdpDevice?> Ask(string ip)
         {
             foreach (var file in new[] { "tr64desc.xml", "fboxdesc.xml" })
