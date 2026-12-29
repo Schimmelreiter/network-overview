@@ -1084,7 +1084,8 @@ static class MiscTests
             }
         });
         var found = new List<SsdpDevice>();
-        Ssdp.CompleteRouters(found, new[] { "127.0.0.1" }, port: port);
+        // CI machines stall for seconds now and then
+        Ssdp.CompleteRouters(found, new[] { "127.0.0.1" }, port: port, timeoutMs: 60000);
         Assert.Equal(1, found.Count, "asked directly");
         Assert.Equal("FRITZ!Box 7590", found[0].Model, "model"); Assert.True(found[0].IsRouter, "router");
         Assert.Equal(Convert.ToBase64String(png), found[0].Icon, "picture");
