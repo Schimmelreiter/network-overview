@@ -4,13 +4,15 @@ using NetworkOverview.Core.Model;
 
 namespace NetworkOverview;
 
-/// <summary>Self-drawn, generic device symbols (no vendor logos or product artwork).
+/// <summary>Self-drawn, generic device symbols (no vendor logos or product artwork). Only a router that offers a
+/// picture of itself (UPnP) is shown with that one.
 /// Every symbol is centered at (x, y) and fits roughly into 50 x 46 units.</summary>
 public static class DeviceIcons
 {
     public static void Draw(Graphics g, Node n, float x, float y, Theme t)
     {
         bool grey = !(n.Lltd || n.IsSelf);
+        if (n.Icon.Length > 0 && Picture(n.Icon) is { } pic) { DrawPicture(g, pic, x, y); return; }
         switch (n.Kind)
         {
             case NodeKind.Internet: Globe(g, x, y, t); return;
@@ -43,9 +45,36 @@ public static class DeviceIcons
             case DeviceType.AirConditioner: AirConditioner(g, x, y, t); break;
             case DeviceType.Camera: Camera(g, x, y, t); break;
             case DeviceType.Lamp: Bulb(g, x, y, t); break;
+            case DeviceType.Router: Router(g, x, y, true, false, t); break;
+            case DeviceType.Watch: Watch(g, x, y, grey, t); break;
             default: Monitor(g, x, y, grey, !n.Lltd && !n.IsSelf && n.Name.Length == 0, t); break;
         }
         if (n.Wireless) Bars(g, x, y, t);
+    }
+
+    // ---------------- pictures from the device ----------------
+    static readonly Dictionary<string, Bitmap?> pictures = new();
+
+    static Bitmap? Picture(string base64)
+    {
+        if (pictures.TryGetValue(base64, out var b)) return b;
+        try
+        {
+            using var ms = new MemoryStream(Convert.FromBase64String(base64));
+            using var img = Image.FromStream(ms);
+            b = img.Width is > 0 and <= 1024 && img.Height is > 0 and <= 1024 ? new Bitmap(img) : null;   // a copy does not need the stream
+        }
+        catch (Exception) { b = null; }
+        return pictures[base64] = b;
+    }
+
+    static void DrawPicture(Graphics g, Bitmap b, float x, float y)
+    {
+        float s = Math.Min(50f / b.Width, 46f / b.Height);
+        var old = g.InterpolationMode;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.DrawImage(b, R(x - b.Width * s / 2, y - b.Height * s / 2, b.Width * s, b.Height * s));
+        g.InterpolationMode = old;
     }
 
     // ---------------- helpers ----------------
@@ -163,6 +192,19 @@ public static class DeviceIcons
         g.FillRectangle(br, scr);
         using var dot = new SolidBrush(Color.FromArgb(110, 110, 115));
         g.FillEllipse(dot, R(x - 1.5f, y - 21, 3, 2.5f));
+    }
+
+    public static void Watch(Graphics g, float x, float y, bool grey, Theme t)
+    {
+        Box(g, R(x - 7, y - 23, 14, 44), 3, Color.FromArgb(70, 70, 75), Color.FromArgb(40, 40, 44), t);
+        using (var body = new SolidBrush(Color.FromArgb(30, 30, 34))) g.FillEllipse(body, R(x - 14, y - 15, 28, 28));
+        using (var pen = new Pen(t.Outline, 1)) g.DrawEllipse(pen, R(x - 14, y - 15, 28, 28));
+        var scr = R(x - 11, y - 12, 22, 22);
+        using (var br = new LinearGradientBrush(scr, grey ? t.ScreenGrey1 : t.Screen1, grey ? t.ScreenGrey2 : t.Screen2, LinearGradientMode.ForwardDiagonal))
+            g.FillEllipse(br, scr);
+        using var hand = new Pen(Color.White, 1.5f);
+        g.DrawLine(hand, x, y - 1, x, y - 8);
+        g.DrawLine(hand, x, y - 1, x + 5, y + 2);
     }
 
     public static void Tablet(Graphics g, float x, float y, bool grey, Theme t)

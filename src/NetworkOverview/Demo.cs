@@ -28,6 +28,8 @@ internal static class Demo
         self.IsSelf = true;
         Add("pc2", "WERKSTATT", "big", ip: "192.168.75.61", lltd: true);
         Add("prn", "Brother-MFC", "big", type: DeviceType.Printer, ip: "192.168.75.30");
+        Add("tv2", "Gaeste-TV", "big", type: DeviceType.Tv, ip: "192.168.75.31").Offline = true;
+        Add("dsl", "DSL-Router", "lan", type: DeviceType.Router, ip: "192.168.75.2");
         var gs = Add("gs1", "Buero", "big", NodeKind.Switch, ip: "192.168.75.3");
         gs.Managed = true; gs.Model = "GS108Ev3";
         Add("ha", "homeassistant", "gs1", type: DeviceType.Computer, ip: "192.168.75.20", lltd: true);
@@ -41,6 +43,7 @@ internal static class Demo
         Add("echo", "Echo-WZ", "gw", type: DeviceType.EchoDot, ip: "192.168.75.28", wifi: true);
         Add("note", "Note20-Ultra-von-Eva", "gw", type: DeviceType.Phone, ip: "192.168.75.101", wifi: true);
         Add("tab", "Galaxy-Tab", "gw", type: DeviceType.Tablet, ip: "192.168.75.110", wifi: true);
+        Add("watch", "Smartwatch", "gw", type: DeviceType.Watch, ip: "192.168.75.103", wifi: true);
         Add("mini", "Google-Home-Mini", "gw", type: DeviceType.GoogleSpeaker, ip: "192.168.75.244", wifi: true);
         Add("hub", "Nest-Hub", "gw", type: DeviceType.GoogleDisplay, ip: "192.168.75.245", wifi: true);
         Add("cc", "Chromecast", "gw", type: DeviceType.Chromecast, ip: "192.168.75.247", wifi: true);

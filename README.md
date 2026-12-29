@@ -31,7 +31,9 @@ protocol.
 - **SSDP / UPnP**: names and models from UPnP device descriptions (TVs, receivers, routers, newer
   Netgear switches).
 - **Device types with their own symbols**: Echo Dot, Echo Spot, Echo Show, Fire TV, Google speakers
-  and displays, Chromecast, phones, tablets, printers, TVs, NAS, TV receivers (set-top boxes such as Vu+, GigaBlue, Dreambox), heating controllers, air conditioners, IP cameras, lamps, IoT devices.
+  and displays, Chromecast, phones, tablets, printers, TVs, NAS, TV receivers (set-top boxes such as Vu+, GigaBlue, Dreambox), heating controllers, air conditioners, IP cameras, lamps, smartwatches, routers, IoT devices.
+- **Routers with their own picture**: a router that offers a picture of itself via UPnP, e.g. a FRITZ!Box, is
+  shown with it. A FRITZ!Box is asked directly, so this also works when its UPnP status information is off.
 - **Device identification without names**: what devices announce (mDNS, SSDP/UPnP) and answer
   (a short list of telling TCP ports with their banners, web servers, login realms and TLS
   certificates, ONVIF/WS-Discovery, Magic Home, Tuya broadcasts, the model an Amazon Echo names
@@ -49,11 +51,15 @@ protocol.
   logging is enabled on the router:
   `uci set dhcp.@dnsmasq[0].logdhcp=1; uci commit dhcp; /etc/init.d/dnsmasq restart`.
   A device appears after its next DHCP renewal; the scan log says when the router does not log them.
+- **Devices that are switched off**: the neighbor table of Windows keeps devices for a while after they were
+  switched off. Every device is therefore asked by ARP; those that do not answer are not measured (switches flood
+  frames to unknown addresses, which would make them appear on the topmost switch). They are shown faded and
+  marked "offline" where they were last measured, for up to 14 days, otherwise under "Other devices".
 - **Last map at start-up**: the previous map is shown immediately while a new scan runs. A scan that was
   cancelled or failed does not replace a complete map (unless that one is older than a week).
 - Light and dark mode following Windows, languages German, English, Spanish and French.
 - Tooltips and details, context menu (web interface, shares, video streams of motionEye servers,
-  Wake-on-LAN, copy addresses, forget a remembered device type), zoom
+  Wake-on-LAN, copy addresses, forget a remembered device), zoom
   (Ctrl + mouse wheel), export as PNG, scan log.
 
 ## Requirements

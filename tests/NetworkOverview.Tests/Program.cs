@@ -37,6 +37,8 @@ var tests = new List<(string Name, Action Body)>
     ("Device classifier: Echo models by comparison, Fire TV via Matter", MiscTests.EchoComparison),
     ("DHCP vendor classes from the OpenWrt log", MiscTests.DhcpVendorClasses),
     ("Known devices and map cache", MiscTests.KnownAndCache),
+    ("Offline devices: not measured, last position", ModelTests.OfflineDevices),
+    ("Router with its own picture (FRITZ!Box)", MiscTests.RouterPicture),
     ("Fingerprint: local web servers, motionEye streams, Tuya decoding", MiscTests.FingerprintLocal),
     ("Vendor database", MiscTests.Vendors),
     ("SSDP: headers and device description", MiscTests.SsdpParse),
@@ -362,6 +364,76 @@ static class ModelTests
             Neighbors = new() { Nb("GW", "192.168.75.1"), Nb("u3", "192.168.75.23"), Nb("N1mgmt", "192.168.75.3"), Nb("N2mgmt", "192.168.75.4"), Nb("APcpu", "192.168.75.6") },
             OpenWrt = new() { router, ap }, Nsdp = new() { ns1, ns2 }, LltdHosts = job.Hosts, Tree = job.Tree,
         };
+    }
+
+    /// <summary>Two switches with a responder each; "tv" hangs off the second one and is switched off later.</summary>
+    public static void OfflineDevices()
+    {
+        const string me = "02:00:00:00:00:01", gw = "02:00:00:00:00:10", a = "02:00:00:00:00:0a", b = "02:00:00:00:00:0b", c = "02:00:00:00:00:0c",
+                     tv = "78:5d:c8:00:00:01", ghost = "ec:2b:eb:00:00:02", phone = "30:ab:6a:00:00:03";
+        var known = new KnownDevices();
+        L.SetLanguage("en");
+        NetworkModel Scan(bool tvOn, bool tvInTable, string upper, string lower, params string[] silent)
+        {
+            TNode H(string mac, string parent) => new() { Id = "H:" + mac, Mac = mac, Parent = parent };
+            TNode S(string id, string parent, params string[] members) => new() { Id = id, IsSwitch = true, Parent = parent, Members = members.ToList() };
+            var tree = new List<TNode> { S(upper, "", a, b, c), S(lower, upper, b, c), H(me, upper), H(a, upper), H(gw, upper), H(b, lower), H(c, lower) };
+            if (tvOn) tree.Add(H(tv, lower));
+            var d = new ScanData
+            {
+                Adapter = new AdapterInfo { Name = "Ethernet", Mac = me, IPv4 = "192.168.75.60", Gateway = "192.168.75.1" },
+                Tree = tree, Known = known, PositionsReliable = true, Silent = silent.ToHashSet(),
+                ReverseNames = { ["192.168.75.20"] = "LG-TV", ["192.168.75.103"] = "Fossil-5e", ["192.168.75.101"] = "Note20" },
+            };
+            foreach (var (mac, ip) in new[] { (gw, "192.168.75.1"), (a, "192.168.75.10"), (b, "192.168.75.11"), (c, "192.168.75.103") })
+                d.Neighbors.Add(new Neighbor { Mac = mac, IPv4 = ip });
+            // a second address outside the own network does not replace the own one, whatever the order
+            d.Neighbors.Add(new Neighbor { Mac = b, IPv4 = "203.0.113.69" });
+            if (tvInTable) d.Neighbors.Add(new Neighbor { Mac = tv, IPv4 = "192.168.75.20" });
+            if (silent.Contains(ghost)) d.Neighbors.Add(new Neighbor { Mac = ghost, IPv4 = "192.168.75.181" });
+            if (silent.Contains(phone)) d.Neighbors.Add(new Neighbor { Mac = phone, IPv4 = "192.168.75.101" });
+            return ModelBuilder.Build(d);
+        }
+
+        // off and never measured: no position, no guess that an Amazon device on a "cable" is a Fire TV
+        var m = Scan(false, true, "S0", "S1", tv, ghost, phone);
+        foreach (var x in new[] { tv, ghost, phone })
+            Assert.True(m[x].Offline && m[x].Parent == null, "off, never measured: no position (" + x + ")");
+        Assert.Equal(DeviceType.AmazonDevice, m[ghost].DeviceType, "silent Amazon device is not called a Fire TV");
+        Assert.True(!known.Positions.ContainsKey(tv), "an offline device is not remembered");
+        Assert.Equal("192.168.75.11", m[b].IPv4, "address in the own network");
+        Assert.Equal(DeviceType.Watch, m[c].DeviceType, "smartwatch by name");
+
+        m = Scan(true, true, "S0", "S1");
+        Assert.True(!m[tv].Offline && m[tv].Parent == "#S1", "on: measured");
+        Assert.True(known.Positions.ContainsKey(tv), "position remembered");
+
+        // off again; the numbering of the switches differs from scan to scan
+        m = Scan(false, true, "S0", "S7", tv);
+        Assert.True(m[tv].Offline, "off");
+        Assert.Equal("#S7", m[tv].Parent ?? "", "last position by its former neighbors");
+        Assert.True(NodeText.Subtitle(m[tv]).Contains("offline"), "offline in the subtitle");
+        Assert.True(TreeLayout.Run(m).OthersY == 0, "no device without position");
+        // gone from the neighbor table as well
+        m = Scan(false, false, "S0", "S7");
+        Assert.True(m.Contains(tv) && m[tv].Offline && m[tv].Parent == "#S7", "remembered device that is in no table");
+        Assert.Equal("LG-TV", m[tv].Name, "its name"); Assert.Equal("192.168.75.20", m[tv].IPv4, "its address");
+        // remembered for a limited time, and it can be forgotten
+        var pos = known.Positions[tv];
+        pos.Seen = DateTime.Now - KnownDevices.KeepPosition - TimeSpan.FromHours(1);
+        Assert.True(!Scan(false, false, "S0", "S7").Contains(tv), "expired");
+        pos.Seen = DateTime.Now; known.Positions[tv] = pos;
+        Assert.True(known.Forget(tv) && !Scan(false, false, "S0", "S7").Contains(tv), "forgotten");
+        // another network: none of its former neighbors is there
+        known.Positions[tv] = new KnownPosition { Name = "LG-TV", Seen = DateTime.Now, Neighbors = { "02:00:00:00:00:99" } };
+        Assert.True(!Scan(false, false, "S0", "S7").Contains(tv), "other network");
+
+        var path = Path.Combine(Path.GetTempPath(), "no-pos-" + Guid.NewGuid() + ".json");
+        known.Save(path);
+        Assert.Equal("LG-TV", KnownDevices.Load(path).Positions[tv.ToUpperInvariant()].Name, "positions stored");
+        File.WriteAllText(path, "{\"Devices\":{}}");
+        Assert.Equal(0, KnownDevices.Load(path).Positions.Count, "file of an older version");
+        File.Delete(path);
     }
 
     public static void WifiRepeater()
@@ -977,6 +1049,67 @@ static class MiscTests
         Assert.Equal("Switch-Router", d.FriendlyName, "friendly name");
         Assert.Equal("GS308E", d.Model, "model without duplicate number");
         Assert.Equal("NETGEAR", d.Manufacturer, "manufacturer");
+    }
+
+    public static void RouterPicture()
+    {
+        var png = new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10, 1, 2, 3 };
+        string Desc(string type, string icons) => $"""
+            <?xml version="1.0"?>
+            <root xmlns="urn:dslforum-org:device-1-0"><device><deviceType>{type}</deviceType><friendlyName>FRITZ!Box 7590</friendlyName>
+              <manufacturer>FRITZ! GmbH</manufacturer><modelName>FRITZ!Box 7590</modelName><modelNumber>7590 - avm</modelNumber>
+              <iconList>{icons}</iconList></device></root>
+            """;
+        string Icon(string mime, int size, string url) => $"<icon><mimetype>{mime}</mimetype><width>{size}</width><height>{size}</height><depth>24</depth><url>{url}</url></icon>";
+        string all = Icon("image/png", 48, "/s.png") + Icon("image/jpeg", 120, "/b.jpg") + Icon("image/png", 120, "/b.png");
+        const string igd = "urn:dslforum-org:device:InternetGatewayDevice:1";
+
+        int port;
+        using (var free = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0)) { free.Start(); port = ((System.Net.IPEndPoint)free.LocalEndpoint).Port; }
+        using var web = new System.Net.HttpListener();
+        web.Prefixes.Add($"http://127.0.0.1:{port}/");
+        web.Start();
+        var asked = new List<string>();
+        _ = Task.Run(async () =>
+        {
+            while (web.IsListening)
+            {
+                System.Net.HttpListenerContext c;
+                try { c = await web.GetContextAsync(); } catch (Exception) { return; }
+                var p = c.Request.Url!.AbsolutePath;
+                lock (asked) asked.Add(p);
+                var body = p == "/tr64desc.xml" ? Encoding.UTF8.GetBytes(Desc(igd, all)) : p == "/b.png" ? png : null;
+                if (body == null) c.Response.StatusCode = 404; else c.Response.OutputStream.Write(body);
+                c.Response.Close();
+            }
+        });
+        var found = new List<SsdpDevice>();
+        Ssdp.CompleteRouters(found, new[] { "127.0.0.1" }, port: port);
+        Assert.Equal(1, found.Count, "asked directly");
+        Assert.Equal("FRITZ!Box 7590", found[0].Model, "model"); Assert.True(found[0].IsRouter, "router");
+        Assert.Equal(Convert.ToBase64String(png), found[0].Icon, "picture");
+        Assert.True(!asked.Contains("/s.png") && !asked.Contains("/b.jpg"), "only the best picture");
+        web.Stop();
+
+        // a picture on another host is not fetched, and only pictures are accepted
+        var foreign = new SsdpDevice { IPv4 = "192.168.75.2", Location = "http://192.168.75.2:49000/tr64desc.xml" };
+        Ssdp.ParseDescription(Desc(igd, Icon("image/png", 120, "http://203.0.113.1/x.png")), foreign);
+        Assert.True(Ssdp.BestIcon(foreign) == null, "picture of another host");
+        Assert.True(!Ssdp.IsPicture(Encoding.ASCII.GetBytes("<html>no picture</html>")), "no picture");
+
+        const string mac = "44:4e:6d:00:00:02";
+        Assert.True(Ssdp.IsFritzVendor(VendorDb.Lookup(mac)), "vendor: " + VendorDb.Lookup(mac));
+        found[0].IPv4 = "192.168.75.2";
+        var data = new ScanData
+        {
+            Adapter = new AdapterInfo { Name = "Ethernet", Mac = "02:00:00:00:00:01", IPv4 = "192.168.75.60", Gateway = "192.168.75.1" },
+            Neighbors = { new Neighbor { Mac = mac, IPv4 = "192.168.75.2" } }, Ssdp = found,
+        };
+        var n = ModelBuilder.Build(data).All.First(x => x.Mac == mac);
+        Assert.Equal(DeviceType.Router, n.DeviceType, "type"); Assert.Equal("Src_Ssdp", n.Source, "source");
+        Assert.True(n.Icon.Length > 0, "picture in the model");
+        Assert.True(!CommandLine.ToJson(new ScanResult { Model = ModelBuilder.Build(data) }, 1, true).Contains(n.Icon), "no pictures in the export");
+        Assert.Equal(DeviceType.Router, DeviceClassifier.Classify(new DeviceEvidence { Mac = mac, Vendor = VendorDb.Lookup(mac) }).Type, "by vendor alone");
     }
 
     public static void NsdpParse()

@@ -23,6 +23,10 @@ public sealed class ScanData
     public Dictionary<string, FingerprintInfo> Fingerprints { get; init; } = new();
     public KnownDevices? Known { get; init; }
     public bool UseNames { get; init; } = true;
+    /// <summary>MAC addresses from the neighbor table that did not answer an ARP request.</summary>
+    public HashSet<string> Silent { get; init; } = new();
+    /// <summary>The topology tests ran to the end: the positions found may be remembered.</summary>
+    public bool PositionsReliable { get; init; }
 }
 
 /// <summary>Merges LLTD, ARP, OpenWrt, NSDP and mDNS data into one tree rooted at the Internet.</summary>
@@ -46,7 +50,13 @@ public static class ModelBuilder
             foreach (var (mac, l) in o.Leases) { ipByMac[mac] = l.IPv4; if (l.Name.Length > 0) nameByMac[mac] = l.Name; }
         }
         var arp = new Dictionary<string, string>();
-        foreach (var nb in d.Neighbors) { arp.TryAdd(nb.Mac, nb.IPv4); ipByMac[nb.Mac] = nb.IPv4; }
+        foreach (var nb in d.Neighbors)
+        {
+            arp.TryAdd(nb.Mac, nb.IPv4);
+            // a device can have further addresses (VPN, factory default): the one in the own network counts
+            bool own = ad.IPv4.Length == 0 || MacUtil.SameSubnet(nb.IPv4, ad.IPv4, ad.Prefix);
+            if (own || !ipByMac.ContainsKey(nb.Mac)) ipByMac[nb.Mac] = nb.IPv4;
+        }
 
         // 1. LLTD responders
         foreach (var h in d.LltdHosts)
@@ -322,7 +332,37 @@ public static class ModelBuilder
             other.Remove(n.Key);
         }
 
-        // 12. attach the rest (devices without position stay in the "other devices" area)
+        // 12. devices that did not answer: where they were measured last
+        foreach (var n in m.All)
+            n.Offline = d.Silent.Contains(n.Mac) && !n.Lltd && !n.IsSelf && !n.IsGateway && !n.Wireless && n.OpenWrt == null && !n.Managed
+                        && n.Kind == NodeKind.Device && n.SeenAt.Count == 0 && !mdnsByIp.ContainsKey(n.IPv4) && !ssdpByIp.ContainsKey(n.IPv4)
+                        && !(d.Fingerprints.TryGetValue(n.IPv4, out var ofp) && ofp.Open.Count > 0);
+        if (d.Known != null && hasTree)
+        {
+            foreach (var (mac, pos) in d.Known.Positions)
+            {
+                if (DateTime.Now - pos.Seen > KnownDevices.KeepPosition) continue;
+                var n = ByMac(mac);
+                // its address may be gone from the neighbor table as well; one that is on is not touched
+                if (n == null ? index.ContainsKey(mac) : !n.Offline && !(d.Silent.Contains(mac) && n.Parent == null)) continue;
+                var sw = FindSwitch(m, pos);
+                if (sw == null) continue;
+                if (n == null)
+                {
+                    nameByMac.TryGetValue(mac, out var leaseName);
+                    n = m.Add(new Node
+                    {
+                        Key = mac, Mac = mac, Name = leaseName ?? pos.Name, IPv4 = ipByMac.GetValueOrDefault(mac, pos.IPv4),
+                        Vendor = VendorDb.Lookup(mac), Offline = true,
+                    });
+                    index[mac] = mac;
+                }
+                n.Parent = sw.Key;
+                other.Remove(n.Key);
+            }
+        }
+
+        // 12b. attach the rest (devices without position stay in the "other devices" area)
         bool needSwitch = false;
         foreach (var n in m.All.ToList())
         {
@@ -351,6 +391,8 @@ public static class ModelBuilder
             }
         }
 
+        if (d.Known != null && hasTree && d.PositionsReliable) RememberPositions(m, d.Known);
+
         // 14. device types
         foreach (var o in d.OpenWrt.Where(o => o.Ok))
             foreach (var (mac, cls) in o.DhcpVendor)
@@ -359,6 +401,7 @@ public static class ModelBuilder
         var echos = new Dictionary<Node, EchoCandidate>();
         foreach (var n in m.All)
         {
+            if (n.IPv4.Length > 0 && ssdpByIp.TryGetValue(n.IPv4, out var picture) && picture.IsRouter && n.OpenWrt == null) n.Icon = picture.Icon;
             if (n.Kind != NodeKind.Device) continue;
             mdnsByIp.TryGetValue(n.IPv4, out var mh);
             ssdpByIp.TryGetValue(n.IPv4, out var sd);
@@ -403,6 +446,36 @@ public static class ModelBuilder
     }
 
     static bool Has(string? s, string pattern) => s != null && Rx.IsMatch(s, pattern);
+
+    /// <summary>The switch a device was attached to: by the switch's own address, else the one most of its former
+    /// neighbors are attached to now.</summary>
+    static Node? FindSwitch(NetworkModel m, KnownPosition pos)
+    {
+        bool Usable(Node? s) => s != null && s.Kind == NodeKind.Switch && s.Parent != null;
+        if (pos.Switch.Length > 0) return m.All.FirstOrDefault(n => n.Mac == pos.Switch && Usable(n));
+        var votes = m.All.Where(n => n.Mac.Length > 0 && !n.Offline && !n.Wireless && pos.Neighbors.Contains(n.Mac))
+                         .Select(m.ParentOf).Where(Usable).GroupBy(s => s!.Key).OrderByDescending(g => g.Count()).ToList();
+        if (votes.Count == 0 || votes.Count > 1 && votes[0].Count() == votes[1].Count()) return null;
+        return m[votes[0].Key];
+    }
+
+    static void RememberPositions(NetworkModel m, KnownDevices known)
+    {
+        foreach (var n in m.All)
+        {
+            if (n.Mac.Length == 0 || n.Offline || n.Kind != NodeKind.Device || n.IsSelf) continue;
+            if (n.Wireless) { known.Positions.Remove(n.Mac); continue; }
+            var sw = m.ParentOf(n);
+            if (!n.InTree || sw == null || sw.Kind != NodeKind.Switch) continue;
+            known.Positions[n.Mac] = new KnownPosition
+            {
+                Name = n.Name, IPv4 = n.IPv4, Switch = sw.Mac, Seen = DateTime.Now,
+                Neighbors = m.ChildrenOf(sw.Key).Where(c => c != n && c.Mac.Length > 0 && !c.Offline && !c.Wireless).Select(c => c.Mac).ToList(),
+            };
+        }
+        foreach (var old in known.Positions.Where(p => DateTime.Now - p.Value.Seen > KnownDevices.KeepPosition).Select(p => p.Key).ToList())
+            known.Positions.Remove(old);
+    }
 
     static void Reroot(NetworkModel m, string rootKey)
     {

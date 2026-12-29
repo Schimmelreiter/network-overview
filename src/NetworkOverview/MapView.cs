@@ -78,6 +78,8 @@ public sealed class MapView : Control
         using var text = new SolidBrush(t.Text);
         using var sub = new SolidBrush(t.SubText);
         using var selFill = new SolidBrush(t.SelectionFill);
+        using var fade = new SolidBrush(Color.FromArgb(165, t.Background));
+        using var fadeSel = new SolidBrush(Color.FromArgb(165, t.SelectionFill));
         using var selPen = new Pen(t.SelectionBorder, 1);
         using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
 
@@ -98,7 +100,9 @@ public sealed class MapView : Control
                 g.DrawRectangle(selPen, rc.X, rc.Y, rc.Width, rc.Height);
             }
             DeviceIcons.Draw(g, n, x, y, t);
-            g.DrawString(n.Title, n.IsSelf ? bold : font, text, new RectangleF(x - 70, y + 25, 140, 17), sf);
+            // switched off: symbol faded towards the background, title in the weaker color
+            if (n.Offline) g.FillRectangle(n == selected ? fadeSel : fade, x - 26, y - 27, 52, 51);
+            g.DrawString(n.Title, n.IsSelf ? bold : font, n.Offline ? sub : text, new RectangleF(x - 70, y + 25, 140, 17), sf);
             var st = NodeText.Subtitle(n);
             if (st.Length > 0) g.DrawString(st, small, sub, new RectangleF(x - 70, y + 41, 140, 15), sf);
         }

@@ -209,6 +209,21 @@ public sealed class ScanController
         var neighbors = WindowsNet.GetNeighbors(ad.Index);
         var wlan = ad.Wireless ? WindowsNet.GetWlanInfo(ad.Name) : null;
 
+        // the neighbor table also holds devices that were switched off meanwhile
+        var stations = new HashSet<string>(owrt.Where(o => o.Ok).SelectMany(o => o.Stations.Keys));
+        var silentTask = Start(() =>
+        {
+            try { return WindowsNet.FindSilent(neighbors.Where(n => !stations.Contains(n.Mac)), ad.Index); }
+            catch (Exception ex) { Log("ARP: " + ex.Message); return new HashSet<string>(); }
+        });
+        var routerTask = cfg.Ssdp && net ? Start(() =>
+        {
+            var fritz = neighbors.Where(n => Ssdp.IsFritzVendor(Devices.VendorDb.Lookup(n.Mac)) && MacUtil.SameSubnet(n.IPv4, ad.IPv4, ad.Prefix)).Select(n => n.IPv4);
+            try { Ssdp.CompleteRouters(ssdp, fritz.ToList(), Log, cts.Token); }
+            catch (Exception ex) { Log("UPnP: " + ex.Message); }
+            return true;
+        }) : null;
+
         // Wi-Fi clients (cannot send foreign source addresses) and devices to place additionally
         var wireless = new HashSet<string>(owrt.Where(o => o.Ok).SelectMany(o => o.Stations.Keys));
         var extra = new HashSet<string>();
@@ -232,6 +247,20 @@ public sealed class ScanController
         extra.ExceptWith(wireless);
         extra.Remove(ad.Mac);
         extra.Remove("");
+
+        // A switch that does not know an address floods the test frames for it, which looks like a device on the
+        // topmost switch: devices that do not answer must not be measured.
+        routerTask?.Wait();
+        var silent = silentTask.Result;
+        // switches that answered their own protocol are on, whatever their IP address
+        silent.ExceptWith(nsdp.Select(x => MacUtil.Normalize(x.Mac)));
+        silent.ExceptWith(owrt.Where(o => o.Ok).Select(o => o.MainMac));
+        if (silent.Count > 0)
+        {
+            Log("No answer to ARP: " + string.Join(", ", neighbors.Where(n => silent.Contains(n.Mac)).Select(n => n.IPv4 + " " + n.Mac)));
+            extra.ExceptWith(silent);
+            pingIps.ExceptWith(neighbors.Where(n => silent.Contains(n.Mac)).Select(n => n.IPv4));
+        }
 
         // fingerprinting runs in parallel with the LLTD rounds
         var fingerprints = new Dictionary<string, FingerprintInfo>();
@@ -368,6 +397,7 @@ public sealed class ScanController
             Adapter = ad, Neighbors = neighbors, OpenWrt = owrt, Nsdp = nsdp, Mdns = mdns, Ssdp = ssdp, Wlan = wlan,
             LltdHosts = lltdHosts, Tree = tree, ReverseNames = reverse,
             Fingerprints = fingerprints, Known = known, UseNames = cfg.UseNames,
+            Silent = silent, PositionsReliable = tree.Count > 1 && !lltdIncomplete && !cancel,
         };
         var model = ModelBuilder.Build(data);
         if (RememberDevices) known.Save();
@@ -375,8 +405,10 @@ public sealed class ScanController
 
         int cntL = model.All.Count(n => n.Lltd);
         int cntS = model.All.Count(n => n.Kind == NodeKind.Switch);
-        int cntO = model.All.Count(n => n.Parent == null && n.Kind is NodeKind.Device or NodeKind.ManagedSwitch && !n.IsSelf);
+        int cntO = model.All.Count(n => n.Parent == null && !n.Offline && n.Kind is NodeKind.Device or NodeKind.ManagedSwitch && !n.IsSelf);
         var summary = L.T("Summary", cntL, cntS, cntO);
+        int cntOff = model.All.Count(n => n.Offline);
+        if (cntOff > 0) summary += " " + L.T("SummaryOffline", cntOff);
         var bad = owrt.Where(o => !o.Ok).ToList();
         if (bad.Count > 0)
         {
